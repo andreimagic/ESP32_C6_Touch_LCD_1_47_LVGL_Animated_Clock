@@ -2,8 +2,15 @@
  * board_config.h — hardware abstraction for the LVGL Animated Clock
  *
  * Supported targets
- *   ESP32-C6-Touch-LCD-1.47   (Waveshare, 8MB flash, no PSRAM, QMI8658 IMU)
- *   ESP32-S3-Touch-LCD-1.47   (Waveshare, 16MB flash, 8MB OPI PSRAM, NO IMU)
+ *   ESP32-C6-Touch-LCD-1.47      (Waveshare, 8MB flash, no PSRAM, QMI8658 IMU)
+ *   ESP32-S3-Touch-LCD-1.47      (Waveshare, 16MB flash, 8MB OPI PSRAM, NO IMU)
+ *   ESP32-S3-Touch-AMOLED-1.75C  (Waveshare, 16MB flash, 8MB OPI PSRAM, QMI8658,
+ *                                 466x466 round CO5300 AMOLED — opt-in, see
+ *                                 board_select.h and the AMOLED branch below)
+ *
+ * The two LCD boards below are described first; the AMOLED board differs
+ * enough (QSPI panel, PMIC, I2S codec, no TF slot) that it gets its own
+ * branch, and its own driver file, board_amoled_drivers.h.
  *
  * Both boards use the SAME 1.47" 172x320 panel: JD9853 controller driven with
  * the ST7789 command set, plus an AXS5106L capacitive touch controller on I2C.
@@ -34,10 +41,175 @@
 
 #pragma once
 
+#include "board_select.h"
+
+// ══════════════════════════════════════════════════════════════════════════════
+//  ESP32-S3-Touch-AMOLED-1.75C  (opt-in: -DBOARD_AMOLED_175C=1 or board_select.h)
+// ══════════════════════════════════════════════════════════════════════════════
+//  Tested FIRST because it is also an ESP32-S3: left to the chip check below,
+//  it would silently compile as the S3 LCD board.
+//
+// ---------------------------------------------------------------------------
+//  PROVENANCE
+//    Pins: decoded from the official schematic
+//      (waveshareteam/ESP32-S3-Touch-AMOLED-1.75C, hardware/schematic/*.pdf),
+//      net labels LCD_*, QSPI_*, TP_*, PA_CTRL, and cross-checked against
+//      examples/arduino/libraries/board_config/pin_config.h in the same repo.
+//    Driver classes and the ES8311 register sequence: taken from that repo's
+//      Arduino examples 01_HelloWorld, 05_LVGL_Widgets (13_LVGL_Widgets.ino),
+//      03_LVGL_AXP2101_ADC_Data and 07_ES8311 — and re-verified against the
+//      library versions this project pins (GFX 1.6.8, SensorLib 0.3.3,
+//      XPowersLib 0.2.6), which is what CI actually builds with.
+//
+//  !! LCD reset is GPIO1, touch reset is GPIO2 — they are NOT shared !!
+//  Issue #88 listed "LCD RST=2, shared with touch". The schematic says
+//  GPIO1 = LCD_RESET and GPIO2 = TP_RESET, and Waveshare's pin_config.h agrees
+//  (LCD_RESET 1, TP_RST 2). Two separate lines; driving 2 as the panel reset
+//  would reset the touch controller instead.
+//
+//  !! Display geometry — a 320x172 viewport, not a native 466x466 UI !!
+//  Every screen in the application is laid out in absolute 320x172 landscape
+//  coordinates (carousels, editors, the game fields, ~80 hard-coded sizes and
+//  positions). Rather than rewrite every screen, LVGL keeps rendering the same
+//  320x172 frame and the flush callback places it in the centre of the round
+//  panel; everything outside stays black, which on AMOLED means pixels off.
+//  The corners of that rectangle sit 182px from the centre, well inside the
+//  233px radius, so nothing is clipped by the round glass. Pixel density is
+//  ~266ppi against the LCD's ~247ppi, so the UI comes out almost exactly the
+//  physical size it is on the 1.47" boards. Touch is mapped back the same way.
+//  A native round UI is a separate piece of work; UI_H_RES/UI_V_RES and
+//  BOARD_VIEW_X/Y are the seam it would grow from.
+// ---------------------------------------------------------------------------
+#if defined(BOARD_AMOLED_175C)
+
+  #if !defined(CONFIG_IDF_TARGET_ESP32S3)
+    #error "BOARD_AMOLED_175C is an ESP32-S3 board — select 'ESP32S3 Dev Module' in Tools > Board."
+  #endif
+
+  #define BOARD_NAME        "ESP32-S3-Touch-AMOLED-1.75C"
+  #define BOARD_IS_AMOLED_175C 1
+
+  // Display — CO5300 over QSPI, on its own pins
+  #define LCD_CS            12
+  #define LCD_SCK           38    // QSPI_SCL
+  #define LCD_SDIO0         4
+  #define LCD_SDIO1         5
+  #define LCD_SDIO2         6
+  #define LCD_SDIO3         7
+  #define LCD_RST           1     // schematic net LCD_RESET (see note above)
+  #define LCD_TE            13    // tearing-effect output; not used yet
+  // No GFX_BL: an AMOLED has no backlight. Brightness is CO5300 command 0x51
+  // (Write Display Brightness), which Arduino_CO5300::setBrightness() sends.
+
+  // Shared I2C bus: touch, IMU, PMIC and audio codec all sit on it
+  //   CST9217 touch 0x5A · QMI8658 IMU 0x6B · AXP2101 PMIC 0x34 · ES8311 0x18
+  #define Touch_I2C_SDA     15
+  #define Touch_I2C_SCL     14
+  #define Touch_RST         2     // schematic net TP_RESET
+  #define Touch_INT         11    // schematic net TP_INT
+  #define TOUCH_I2C_ADDR    0x5A
+  #define PMIC_I2C_ADDR     0x34
+  #define ES8311_I2C_ADDR   0x18
+
+  // Audio — ES8311 codec on I2S, NS4150B class-D amp behind PA_CTRL
+  #define I2S_MCLK_PIN      16
+  #define I2S_SCLK_PIN      9
+  #define I2S_LRCK_PIN      45
+  #define I2S_DOUT_PIN      8     // ESP32 -> ES8311 DSDIN
+  #define I2S_DIN_PIN       10    // ES7210 mic ADC -> ESP32; unused (mics out of scope)
+  #define AMP_EN_PIN        46    // PA_CTRL, active HIGH
+
+  #define BOARD_HAS_IMU     1     // QMI8658 at 0x6B on the shared bus — tilt features on
+  #define BOARD_HAS_JOYSTICK 0    // the IMU steers the tilt games, as on the C6
+
+  // No TF slot on this board at all. Storage is LittleFS on internal flash.
+  #define BOARD_HAS_SD             0
+  #define BOARD_SD_SHARES_LCD_BUS  0
+  #define BOARD_HAS_INTERNAL_FS    0   // FFat path (card mirroring) not used here
+  #define BOARD_HAS_LITTLEFS       1
+
+  #define BOARD_HAS_PMIC           1   // AXP2101: battery voltage, charging
+  #define BOARD_HAS_SPEAKER        1   // ES8311 + NS4150B + speaker
+  #define BOARD_HAS_VOLUME_CONTROL 1   // ES8311 DAC volume register 0x32
+
+  // BOOT button on GPIO0 (an RTC GPIO on the S3) wakes the board from deep
+  // sleep, in addition to the alarm timer. The PWR button goes to the AXP2101's
+  // PWRON pin, not to a GPIO, so it cannot be a wake source: a long press on it
+  // is the PMIC's own hard power-off.
+  #define BOARD_HAS_EXT0_WAKEUP    1
+  #define BOARD_EXT0_WAKEUP_PIN    0
+
+  // Same chip and USB wiring as the S3 LCD board: native USB-OTG, BOOT on GPIO0.
+  #define BOARD_HAS_USB_HID 1
+  #define BOARD_USB_BOOT_PIN 0
+  #define BOARD_EXPECTS_PSRAM 1
+
+  // Panel geometry. CO5300 needs a 6-column offset on this glass (Waveshare's
+  // examples pass col_offset1 = 6) and partial updates that start on an even
+  // pixel and are an even number of pixels wide/high.
+  #define LCD_H_RES         466
+  #define LCD_V_RES         466
+  #define LCD_COL_OFFSET    6
+  #define LCD_ROW_OFFSET    0
+  #define ROTATION          0     // panel native orientation, as in Waveshare's examples
+  #define BOARD_PANEL_NEEDS_EVEN_AREAS 1
+
+  // The 320x172 application frame, centred on the panel. Offsets are kept even
+  // so the CO5300's even-alignment rule holds for every flushed area: 72 rather
+  // than the exact-centre 73, i.e. the frame sits one pixel left of centre.
+  #define UI_H_RES          320
+  #define UI_V_RES          172
+  #define BOARD_VIEW_X      72    // (466 - 320) / 2 = 73, rounded down to even
+  #define BOARD_VIEW_Y      146   // (466 - 172) / 2
+
+  // 40-line partial buffer (25.6 KB internal RAM). The QSPI write is synchronous,
+  // so fewer, larger flushes are what buys frame rate here.
+  #define BOARD_LVGL_BUF_LINES 40
+
+  // QMI8658 axis remap. The IMU is soldered at a different angle relative to
+  // the screen on this PCB than on the C6. Every game expects the C6 convention
+  // (accelY > 0 = device tipped right in landscape, accelX > 0 = tipped
+  // towards the user), so the raw reading is remapped once, right after each
+  // getAccel(). Identity until verified on hardware — flip these if tilt
+  // steering goes the wrong way (see README, "AMOLED: hardware checklist").
+  #define BOARD_IMU_SWAP_XY  0
+  #define BOARD_IMU_INVERT_X 0
+  #define BOARD_IMU_INVERT_Y 0
+
+  // Tone loudness: the original firmware drives the passive buzzer at duty
+  // 80..128 out of 255. Duty 128 is mapped to this peak sample amplitude
+  // (of 32767), and ES8311 DAC volume sets the analogue gain on top.
+  #define BOARD_TONE_AMPLITUDE   6000
+  #define BOARD_SPEAKER_VOLUME   80    // percent, ES8311 register 0x32
+
+  #define BOARD_NEW_LCD_BUS() \
+      new Arduino_ESP32QSPI(LCD_CS, LCD_SCK, LCD_SDIO0, LCD_SDIO1, LCD_SDIO2, LCD_SDIO3)
+
+  #define BOARD_NEW_LCD_DRIVER(bus) \
+      new Arduino_CO5300((bus), LCD_RST, 0 /* rotation */, LCD_H_RES, LCD_V_RES, \
+                         LCD_COL_OFFSET, LCD_ROW_OFFSET, 0, 0)
+
+  // Hardware hooks — implemented in board_amoled_drivers.h, which the sketch
+  // includes right after `gfx` is constructed.
+  #define BOARD_PANEL_INIT()          do { } while (0)   // CO5300 init lives in begin()
+  #define BOARD_PMIC_INIT()           amoled_pmic_init()
+  #define BOARD_TOUCH_INIT()          amoled_touch_init()
+  #define BOARD_BUZZER_INIT()         amoled_audio_init()
+  #define BOARD_BUZZER_WRITE(duty)    amoled_tone_duty(duty)
+  #define BOARD_BUZZER_FREQ(hz)       amoled_tone_freq(hz)
+  #define BOARD_BACKLIGHT_INIT(level) amoled_set_brightness(level)
+  #define BOARD_SET_BACKLIGHT(level)  amoled_set_brightness(level)
+  #define BOARD_DISPLAY_SLEEP()       amoled_prepare_sleep()
+  #define BOARD_BATTERY_MV()          amoled_battery_mv()
+  #define BOARD_BATTERY_RAW()         amoled_battery_mv()
+  #define BOARD_BATTERY_RAW_LABEL     "PMIC mV"   // no ADC count to show; the gauge's mV
+  #define BOARD_VOLUME_SET(pct)       amoled_volume_set(pct)
+  #define BOARD_IMU_REMAP(a)          amoled_imu_remap(a)
+
 // ══════════════════════════════════════════════════════════════════════════════
 //  ESP32-C6-Touch-LCD-1.47
 // ══════════════════════════════════════════════════════════════════════════════
-#if defined(CONFIG_IDF_TARGET_ESP32C6)
+#elif defined(CONFIG_IDF_TARGET_ESP32C6)
 
   #define BOARD_NAME        "ESP32-C6-Touch-LCD-1.47"
 
@@ -195,7 +367,7 @@
       new Arduino_ESP32SPI(LCD_DC, LCD_CS, LCD_SCK, LCD_MOSI, GFX_NOT_DEFINED, HSPI)
 
 #else
-  #error "Unsupported target. Select 'ESP32C6 Dev Module' or 'ESP32S3 Dev Module' in Tools > Board."
+  #error "Unsupported target. Select 'ESP32C6 Dev Module' or 'ESP32S3 Dev Module' in Tools > Board (for the AMOLED-1.75C also see board_select.h)."
 #endif
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -209,11 +381,111 @@
   #define BOARD_HAS_JOYSTICK 0
 #endif
 
-// Panel geometry — identical on both boards (JD9853, 172x320, 34px col offset)
-#define LCD_H_RES         172
-#define LCD_V_RES         320
-#define LCD_COL_OFFSET    34
-#define LCD_ROW_OFFSET    0
+#ifndef BOARD_IS_AMOLED_175C
+  #define BOARD_IS_AMOLED_175C 0
+#endif
 
-#define ROTATION          1     // landscape, 320x172
+// ── Capability flags the AMOLED board introduced ─────────────────────────────
+// Defaulted here to what both LCD boards already are, so their branches above
+// stay exactly as they were and every `#if` below is a real test.
+#ifndef BOARD_HAS_SD
+  #define BOARD_HAS_SD             1   // TF slot present (SPI mode)
+#endif
+#ifndef BOARD_HAS_LITTLEFS
+  #define BOARD_HAS_LITTLEFS       0
+#endif
+#ifndef BOARD_HAS_PMIC
+  #define BOARD_HAS_PMIC           0
+#endif
+#ifndef BOARD_HAS_SPEAKER
+  #define BOARD_HAS_SPEAKER        0   // passive buzzer only
+#endif
+#ifndef BOARD_HAS_VOLUME_CONTROL
+  #define BOARD_HAS_VOLUME_CONTROL 0
+#endif
+#ifndef BOARD_HAS_EXT0_WAKEUP
+  #define BOARD_HAS_EXT0_WAKEUP    0   // alarm timer and RESET only
+#endif
+#ifndef BOARD_PANEL_NEEDS_EVEN_AREAS
+  #define BOARD_PANEL_NEEDS_EVEN_AREAS 0
+#endif
+
+// ── Panel geometry — both LCD boards (JD9853, 172x320, 34px col offset) ──────
+#ifndef LCD_H_RES
+  #define LCD_H_RES         172
+  #define LCD_V_RES         320
+  #define LCD_COL_OFFSET    34
+  #define LCD_ROW_OFFSET    0
+#endif
+
+#ifndef ROTATION
+  #define ROTATION          1     // landscape, 320x172
+#endif
+
+// The application's own frame. On the LCD boards it IS the rotated panel, so
+// the viewport offset is zero and the flush/touch maths below reduce to what
+// they always were.
+#ifndef UI_H_RES
+  #define UI_H_RES          320
+  #define UI_V_RES          172
+  #define BOARD_VIEW_X      0
+  #define BOARD_VIEW_Y      0
+#endif
+
+#ifndef BOARD_LVGL_BUF_LINES
+  #define BOARD_LVGL_BUF_LINES 20
+#endif
+
+// ══════════════════════════════════════════════════════════════════════════════
+//  Hardware hooks — the LCD boards' implementations
+// ══════════════════════════════════════════════════════════════════════════════
+// Each of these is exactly the call the sketch used to make inline, moved here
+// so the AMOLED board can supply its own. Nothing about timing, duty, frequency
+// or order changes on the C6 or the S3 LCD board.
+#if !BOARD_IS_AMOLED_175C
+
+  #define BOARD_NEW_LCD_DRIVER(bus) \
+      new Arduino_ST7789((bus), LCD_RST, 0 /* rotation */, false /* IPS */, \
+                         LCD_H_RES, LCD_V_RES, \
+                         LCD_COL_OFFSET, LCD_ROW_OFFSET, LCD_COL_OFFSET, LCD_ROW_OFFSET)
+
+  #define BOARD_PANEL_INIT()          lcd_reg_init()
+  #define BOARD_PMIC_INIT()           do { } while (0)
+  #define BOARD_TOUCH_INIT() \
+      bsp_touch_init(&Wire, Touch_RST, Touch_INT, \
+                     gfx->getRotation(), gfx->width(), gfx->height())
+
+  // Passive buzzer on LEDC. 8-bit duty; 128 = 50% square wave = loudest.
+  #define BOARD_BUZZER_INIT() \
+      do { ledcAttach(BUZZER_PIN, 2000, 8); ledcWrite(BUZZER_PIN, 0); } while (0)
+  #define BOARD_BUZZER_WRITE(duty)    ledcWrite(BUZZER_PIN, (duty))
+  #define BOARD_BUZZER_FREQ(hz)       ledcChangeFrequency(BUZZER_PIN, (hz), 8)
+
+  // LED backlight on LEDC, 0..255.
+  #define BOARD_BACKLIGHT_INIT(level) \
+      do { ledcAttach(GFX_BL, BL_PWM_FREQ, BL_PWM_RESOLUTION); \
+           ledcWrite(GFX_BL, (level)); } while (0)
+  #define BOARD_SET_BACKLIGHT(level)  ledcWrite(GFX_BL, (level))
+  #define BOARD_DISPLAY_SLEEP()       ledcWrite(GFX_BL, 0)
+
+  // BAT_ADC through the 200K/100K divider: VBAT = ADC millivolts x 3.
+  #define BOARD_BATTERY_MV()          ((uint32_t)analogReadMilliVolts(BAT_PIN) * 3u)
+  #define BOARD_BATTERY_RAW()         analogRead(BAT_PIN)
+  #define BOARD_BATTERY_RAW_LABEL     "ADC raw"
+
+  #define BOARD_VOLUME_SET(pct)       do { (void)(pct); } while (0)
+  #define BOARD_IMU_REMAP(a)          do { } while (0)
+
+#endif
+
+// Convenience wrappers named in issue #88. Built on the two primitives above,
+// so they behave identically on every board.
+#define BOARD_TONE_START(hz)  do { BOARD_BUZZER_FREQ(hz); BOARD_BUZZER_WRITE(128); } while (0)
+#define BOARD_TONE_STOP()     BOARD_BUZZER_WRITE(0)
+
+// MP3 playback is a separate issue. These exist so call sites can be written
+// against them now; on every board today they report "not playing".
+#define BOARD_PLAY_MP3(path)  (false)
+#define BOARD_STOP_MP3()      do { } while (0)
+#define BOARD_SPEAKER_BUSY()  (false)
 

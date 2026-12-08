@@ -18,8 +18,6 @@
  *          The S3 board has no accelerometer, so tilt-to-brightness and the
  *          three tilt-steered games (Tennis Letters, Letters Rain, Snake
  *          Letters) are hidden from the apps carousel on that target.
- *          "Math. Right?" works on both: tilt (C6) or joystick (S3), and
- *          left/right swipes everywhere.
  *
  * lv_conf.h requirements:
  *   LV_USE_GIF             = 1
@@ -69,7 +67,7 @@
 
 // ─── Firmware version ─────────────────────────────────────────────────────
 // Bump this on every release. Shown on the battery screen.
-#define FW_VERSION      "v3.11.1"
+#define FW_VERSION      "v3.10.0"
 
 // ─── Runtime configuration ───────────────────────────────────────────────────
 // Loaded from /config.ini on the SD card at boot.
@@ -185,14 +183,6 @@ struct AppConfig {
   int  tq_flash_ms                 = 420;       // [tonequest] flash_ms (dome lit + tone, per playback step)
   int  tq_gap_ms                   = 220;       // [tonequest] gap_ms (silence between playback steps)
   int  tq_tilt_percent             = 55;        // [tonequest] tilt_percent (% of 1 g that pins the ball to an edge)
-  int  mr_high_score               = 0;         // [math] high_score (Easy mode best, in correct answers)
-  int  mr_hard_high_score          = 0;         // [math] hard_high_score (Hard mode best)
-  int  mr_seconds                  = 30;        // [math] seconds (time per exercise, 3-120)
-  int  mr_easy_max                 = 20;        // [math] easy_max (Easy: + and - results stay below this, 5-100)
-  int  mr_hard_add_max             = 20;        // [math] hard_add_max (Hard: + and - results stay below this, 5-100)
-  int  mr_table_max                = 10;        // [math] table_max (Hard: x and / use the tables up to this, 2-12)
-  int  mr_tilt_percent             = 35;        // [math] tilt_percent (% of 1 g sideways that answers, 15-90)
-  bool mr_invert_tilt              = false;     // [math] invert_tilt (flip which side is "right")
   int  fj_high_score               = 0;         // [fighterjet] high_score (most rounds survived)
   int  fj_start_enemies            = 2;         // [fighterjet] start_enemies (enemies in round 1)
   int  fj_per_round                = 1;         // [fighterjet] enemies_per_round (added each round)
@@ -217,7 +207,7 @@ struct AppConfig {
   char birthday_dates[8][16]  = {"01-01-1970","06-08-2017"};   // [birthdays] dates (comma-separated)
   int  birthday_count         = 2;   // number of parsed birthday entries
 
-  // [christmas] enabled — Christmas GIF + tunes on alarm/timer, 7-26 December.
+  // [christmas] enabled — December GIF + Christmas tunes on alarm/timer.
   // Default true; set false for households that do not celebrate Christmas.
   // Birthdays are unaffected either way.
   bool christmas_enabled      = true;
@@ -226,10 +216,15 @@ struct AppConfig {
 // ─── Board configuration ─────────────────────────────────────────────────────
 // Every pin assignment and per-board capability flag lives in board_config.h,
 // which selects on CONFIG_IDF_TARGET_*. Supported targets:
-//   ESP32-C6-Touch-LCD-1.47   (8MB flash, QMI8658 IMU)
-//   ESP32-S3-Touch-LCD-1.47   (16MB flash + 8MB PSRAM, no IMU)
+//   ESP32-C6-Touch-LCD-1.47      (8MB flash, QMI8658 IMU)
+//   ESP32-S3-Touch-LCD-1.47      (16MB flash + 8MB PSRAM, no IMU)
+//   ESP32-S3-Touch-AMOLED-1.75C  (16MB flash + 8MB PSRAM, QMI8658; opt-in with
+//                                 -DBOARD_AMOLED_175C=1 or board_select.h)
 // Selecting any other board is a deliberate compile error.
 #include "board_config.h"
+#if BOARD_HAS_LITTLEFS
+  #include <LittleFS.h>    // AMOLED: no TF slot, everything lives on LittleFS
+#endif
 
 // ─── USB persona (S3 only) ────────────────────────────────────────────────────
 // Own USBCDC/USBHIDMouse instances rather than the core's auto-wired globals,
@@ -272,7 +267,7 @@ struct AppConfig {
 #define GIF_ALARM_PATH    "S:/cruzr_emotions/alarm_animation.gif"
 #define GIF_TIMER_PATH    "S:/cruzr_emotions/timer_animation.gif"
 #define GIF_BIRTHDAY_PATH "S:/cruzr_emotions/happybirthday.gif"
-#define GIF_CHRISTMAS_PATH "S:/cruzr_emotions/christmas.gif"   // 7-26 December; birthdays override
+#define GIF_CHRISTMAS_PATH "S:/cruzr_emotions/christmas.gif"   // all of December; birthdays override
 
 // Same directory as the paths above, without the LVGL drive letter — filesystem
 // calls (SD./FFat./STORAGE->) never take one.
@@ -323,11 +318,13 @@ static void hid_jiggle_gesture_cb(lv_event_t *e);   // swipe left/right: mouse <
 
 
 // ─── Display ─────────────────────────────────────────────────────────────────
+// ST7789 (JD9853) on the LCD boards, CO5300 on the AMOLED — see board_config.h.
 Arduino_DataBus *bus = BOARD_NEW_LCD_BUS();
-Arduino_GFX    *gfx = new Arduino_ST7789(
-  bus, LCD_RST, 0 /* rotation */, false /* IPS */,
-  LCD_H_RES /* width */, LCD_V_RES /* height */,
-  LCD_COL_OFFSET, LCD_ROW_OFFSET, LCD_COL_OFFSET, LCD_ROW_OFFSET);
+Arduino_GFX    *gfx = BOARD_NEW_LCD_DRIVER(bus);
+
+// AMOLED-only drivers (PMIC, touch, audio, panel brightness). Must follow `gfx`;
+// an empty file on every other board.
+#include "board_amoled_drivers.h"
 
 // ─── LVGL display dimensions ─────────────────────────────────────────────────
 // Set after gfx->begin(); used by the display driver and GIF size checks.
@@ -418,7 +415,7 @@ bool sdCardAvailable  = false;   // literally: a card is mounted
 // STORAGE too if you would rather have the clock restore than the size cap.
 fs::FS *STORAGE           = nullptr;
 bool    storageAvailable  = false;   // some filesystem is mounted
-bool    storageIsInternal = false;   // true when that filesystem is FFat
+bool    storageIsInternal = false;   // true when that filesystem is FFat (LittleFS on the AMOLED)
 // FFat is mounted. Not the same as storageIsInternal: when a card wins, FFat is
 // mounted alongside it just long enough for provision_internal_flash() to mirror
 // the card across, while STORAGE keeps pointing at the card. setup() unmounts it
@@ -462,7 +459,11 @@ static const char *mdns_url()
 static inline const char *storage_label()
 {
   return !storageAvailable  ? "none"
+#if BOARD_HAS_LITTLEFS
+       :  storageIsInternal ? "Internal flash (LittleFS)"
+#else
        :  storageIsInternal ? "Internal flash (FFat)"
+#endif
                             : "SD card";
 }
 
@@ -474,15 +475,26 @@ static inline const char *storage_label()
 //
 // uint64_t throughout because SD reports 64-bit sizes while FFat is size_t
 // (32-bit here); mixing them truncates silently on a large card.
+//
+// LittleFS (AMOLED) has no freeBytes() either; it gets the SD treatment.
 static uint64_t storage_total_bytes()
 {
   if (!storageAvailable) return 0;
+#if BOARD_HAS_LITTLEFS
+  if (storageIsInternal) return (uint64_t)LittleFS.totalBytes();
+#endif
   return storageIsInternal ? (uint64_t)FFat.totalBytes() : SD.totalBytes();
 }
 
 static uint64_t storage_free_bytes()
 {
   if (!storageAvailable) return 0;
+#if BOARD_HAS_LITTLEFS
+  if (storageIsInternal) {
+    size_t t = LittleFS.totalBytes(), u = LittleFS.usedBytes();
+    return t > u ? (uint64_t)(t - u) : 0;
+  }
+#endif
   if (storageIsInternal) return (uint64_t)FFat.freeBytes();
   uint64_t t = SD.totalBytes(), u = SD.usedBytes();
   return t > u ? t - u : 0;
@@ -955,7 +967,7 @@ static void buzzer_stop()
 {
   if (!buzzer_active) return;
   if (buzzer_timer) { lv_timer_del(buzzer_timer); buzzer_timer = nullptr; }
-  ledcWrite(BUZZER_PIN, 0);
+  BOARD_BUZZER_WRITE(0);
   buzzer_active   = false;
   buzzer_step     = 0;
   buzzer_seq_done = 0;
@@ -968,7 +980,7 @@ static void buzzer_stop()
 
 static void buzzer_tick_cb(lv_timer_t *t)
 {
-  ledcWrite(BUZZER_PIN, BUZZ_STEPS[buzzer_step].on ? 128 : 0);
+  BOARD_BUZZER_WRITE(BUZZ_STEPS[buzzer_step].on ? 128 : 0);
   lv_timer_set_period(t, BUZZ_STEPS[buzzer_step].ms);
   buzzer_step++;
   if (buzzer_step >= 9) {
@@ -985,7 +997,7 @@ static void buzzer_start(int sequences)
   buzzer_seq_total = sequences;
   buzzer_seq_done  = 0;
   buzzer_step      = 0;
-  ledcChangeFrequency(BUZZER_PIN, 2000, 8);  // ensure 2kHz alarm freq
+  BOARD_BUZZER_FREQ(2000);  // ensure 2kHz alarm freq
   buzzer_active = true;
   buzzer_timer  = lv_timer_create(buzzer_tick_cb, 200, nullptr);
   Serial.printf("[BUZZ] Started (%d sequences)\n", sequences);
@@ -1024,10 +1036,9 @@ static void buzzer_start_timer()
 // ══════════════════════════════════════════════════════════════════════════════
 void backlight_init()
 {
-  ledcAttach(GFX_BL, BL_PWM_FREQ, BL_PWM_RESOLUTION);
   // Apply boot brightness (50%)
   uint8_t pwm = (255 * brightnessPercent) / 100;
-  ledcWrite(GFX_BL, pwm);
+  BOARD_BACKLIGHT_INIT(pwm);   // LEDC backlight on the LCDs, CO5300 0x51 on the AMOLED
   Serial.printf("[BL] Backlight init at %d%% (PWM=%d)\n", brightnessPercent, pwm);
 }
 
@@ -1050,7 +1061,7 @@ void set_brightness(int percent)
   if (percent > 100) percent = 100;
   brightnessPercent = percent;
   uint8_t pwm = (255 * percent) / 100;
-  ledcWrite(GFX_BL, pwm);
+  BOARD_SET_BACKLIGHT(pwm);
   Serial.printf("[BL] Brightness %d%% (PWM=%d)\n", percent, pwm);
   // Update label if status screen is open
   brightness_label_refresh(percent);
@@ -1085,14 +1096,9 @@ static bool is_birthday_today()
 
 // ══════════════════════════════════════════════════════════════════════════════
 //  CHRISTMAS SEASON
-//  True from 7 December to 26 December inclusive (local time), unless
-//  [christmas] enabled = false. From 27 December until 6 December the regular
-//  alarm/timer GIF and beeps are used again.
+//  True for the whole of December (local time) unless [christmas] enabled = false.
 //  Birthdays always win over it — every caller checks is_birthday_today() first.
 // ══════════════════════════════════════════════════════════════════════════════
-#define XMAS_FIRST_DAY  7    // 7 December
-#define XMAS_LAST_DAY   26   // 26 December (inclusive)
-
 static bool is_christmas_season()
 {
   if (!cfg.christmas_enabled) return false;   // [christmas] enabled = false
@@ -1100,8 +1106,7 @@ static bool is_christmas_season()
   if (now < 1735689600UL) return false; // RTC not yet valid
   struct tm t;
   localtime_r(&now, &t);
-  return (t.tm_mon == 11 &&             // tm_mon is 0-based: 11 = December
-          t.tm_mday >= XMAS_FIRST_DAY && t.tm_mday <= XMAS_LAST_DAY);
+  return (t.tm_mon == 11);              // tm_mon is 0-based: 11 = December
 }
 
 // Seasonal GIF if it is actually on the storage, otherwise the normal one.
@@ -1115,7 +1120,7 @@ static const char *gif_or_fallback(const char *preferred, const char *fallback)
 }
 
 // Returns the correct alarm/timer GIF path.
-// Priority: birthday  >  Christmas (7-26 December)  >  normal animation.
+// Priority: birthday  >  Christmas (December)  >  normal animation.
 static const char *alarm_gif_path() {
   if (is_birthday_today())    return GIF_BIRTHDAY_PATH;
   if (is_christmas_season())  return gif_or_fallback(GIF_CHRISTMAS_PATH, GIF_ALARM_PATH);
@@ -1229,9 +1234,9 @@ R"INI(
 dates = 01-01-1970,06-08-2017
 
 [christmas]
-# true = from 7 to 26 December the alarm and timer show christmas.gif and play
-# Christmas tunes, starting with Jingle Bells (birthdays still take priority).
-# false = never, for households that do not celebrate Christmas.
+# true = in December the alarm and timer show christmas.gif and play random
+# Christmas tunes (birthdays still take priority). false = never, for
+# households that do not celebrate Christmas.
 enabled = true
 
 [tennis]
@@ -1313,23 +1318,6 @@ turn_tilt_percent = 25
 fast_turn_tilt_percent = 50
 fire_tilt_percent = 20
 invert_turn = false
-
-[math]
-# "Math. Right?" -- is the sum on screen right or wrong? Swipe (or tilt, or push
-# the joystick) right if it is right, left if it is wrong. seconds is the time
-# allowed for each exercise; one mistake or one timeout ends the game.
-# Easy: + and - with results below easy_max. Hard: + and - with results below
-# hard_add_max, plus x and / from the times tables up to table_max (2-12).
-# tilt_percent = sideways tilt (percent of 1 g) that answers; set invert_tilt =
-# true if right and left feel swapped on your unit.
-high_score = 0
-hard_high_score = 0
-seconds = 30
-easy_max = 20
-hard_add_max = 20
-table_max = 10
-tilt_percent = 35
-invert_tilt = false
 
 [tonequest]
 high_score = 0
@@ -2134,45 +2122,6 @@ static void load_config()
       }
     }
 
-    // ── [math] — "Math. Right?" ──────────────────────────────────────────────
-    else if (strcmp(section, "math") == 0) {
-      if (strcmp(key, "high_score") == 0) {
-        cfg.mr_high_score = max(0, atoi(val));
-        Serial.printf("[CFG]   math.high_score           = %d\n", cfg.mr_high_score);
-      }
-      else if (strcmp(key, "hard_high_score") == 0) {
-        cfg.mr_hard_high_score = max(0, atoi(val));
-        Serial.printf("[CFG]   math.hard_high_score      = %d\n", cfg.mr_hard_high_score);
-      }
-      else if (strcmp(key, "seconds") == 0) {
-        cfg.mr_seconds = max(3, min(120, atoi(val)));
-        Serial.printf("[CFG]   math.seconds              = %d\n", cfg.mr_seconds);
-      }
-      else if (strcmp(key, "easy_max") == 0) {
-        cfg.mr_easy_max = max(5, min(100, atoi(val)));
-        Serial.printf("[CFG]   math.easy_max             = %d\n", cfg.mr_easy_max);
-      }
-      else if (strcmp(key, "hard_add_max") == 0) {
-        cfg.mr_hard_add_max = max(5, min(100, atoi(val)));
-        Serial.printf("[CFG]   math.hard_add_max         = %d\n", cfg.mr_hard_add_max);
-      }
-      else if (strcmp(key, "table_max") == 0) {
-        // 12 is the widest table whose sums still fit the 48 px font on one line
-        cfg.mr_table_max = max(2, min(12, atoi(val)));
-        Serial.printf("[CFG]   math.table_max            = %d\n", cfg.mr_table_max);
-      }
-      else if (strcmp(key, "tilt_percent") == 0) {
-        // Below 15 a hand that is merely unsteady answers; above 90 is a
-        // device held on its side.
-        cfg.mr_tilt_percent = max(15, min(90, atoi(val)));
-        Serial.printf("[CFG]   math.tilt_percent         = %d\n", cfg.mr_tilt_percent);
-      }
-      else if (strcmp(key, "invert_tilt") == 0) {
-        cfg.mr_invert_tilt = (strcmp(val,"true")==0 || strcmp(val,"1")==0);
-        Serial.printf("[CFG]   math.invert_tilt          = %s\n", cfg.mr_invert_tilt?"true":"false");
-      }
-    }
-
     // ── [christmas] ──────────────────────────────────────────────────────────
     // enabled = true | false   (default true)
     else if (strcmp(section, "christmas") == 0) {
@@ -2275,8 +2224,8 @@ static void restore_time_from_log() {
 
 static void log_last_seen() {
   // 1. Voltage Check: Measure battery voltage
-  uint16_t mv = analogReadMilliVolts(BAT_PIN);
-  float voltage = mv * 3.0f / 1000.0f;
+  uint16_t mv = BOARD_BATTERY_MV();
+  float voltage = mv / 1000.0f;
   
   // Stop writing if voltage is below 3.4V
   if (voltage < 3.4f) {
@@ -2355,7 +2304,6 @@ static void save_config()
           strncmp(trimmed,"[letter_rain]",13)==0 ||
           strncmp(trimmed,"[snake]",       7)==0 ||
           strncmp(trimmed,"[fighterjet]", 12)==0 ||
-          strncmp(trimmed,"[math]",        6)==0 ||
           strncmp(trimmed,"[tonequest]",  11)==0) { inManaged=true;  continue; }
       if (*trimmed == '[')                    { inManaged=false; }
       if (inManaged)                            continue;
@@ -2484,17 +2432,6 @@ static void save_config()
   fw.printf("fire_tilt_percent = %d\n",    cfg.fj_fire_tilt_percent);
   fw.printf("invert_turn = %s\n",          cfg.fj_invert_turn ? "true" : "false");
 
-  // Ahead of [tonequest]: the tail check below verifies the last line written.
-  fw.print("\n[math]\n");
-  fw.printf("high_score = %d\n",           cfg.mr_high_score);
-  fw.printf("hard_high_score = %d\n",      cfg.mr_hard_high_score);
-  fw.printf("seconds = %d\n",              cfg.mr_seconds);
-  fw.printf("easy_max = %d\n",             cfg.mr_easy_max);
-  fw.printf("hard_add_max = %d\n",         cfg.mr_hard_add_max);
-  fw.printf("table_max = %d\n",            cfg.mr_table_max);
-  fw.printf("tilt_percent = %d\n",         cfg.mr_tilt_percent);
-  fw.printf("invert_tilt = %s\n",          cfg.mr_invert_tilt ? "true" : "false");
-
   fw.print("\n[tonequest]\n");
   fw.printf("high_score = %d\n",           cfg.tq_high_score);
   fw.printf("start_moves = %d\n",          cfg.tq_start_moves);
@@ -2542,7 +2479,7 @@ static void save_config()
   }
 
   Serial.printf("[CFG] Saved to %s (wifi/alarm/timer/menu/tennis/letter_rain/"
-                "snake/fighterjet/math/tonequest).\n", storage_label());
+                "snake/fighterjet/tonequest).\n", storage_label());
   
   // Save the current timestamp to the log file as well
   log_last_seen();
@@ -2748,54 +2685,6 @@ static void seed_tonequest_config()
   fa.printf("tilt_percent = %d\n",         cfg.tq_tilt_percent);
   fa.close();
   Serial.println("[CFG] [tonequest] section seeded into config.ini.");
-}
-
-// ── Ensure [math] section exists in config.ini ────────────────────────────────
-// Called once at boot after load_config(). Same contract as the other seeders:
-// a config.ini written before "Math. Right?" shipped gets the block appended
-// with the current (default) values, so the web editor shows every setting.
-static void seed_math_config()
-{
-  if (!storageAvailable || !STORAGE) return;
-
-  File fr = STORAGE->open("/config.ini", FILE_READ);
-  if (!fr) return;  // no file at all — save_config() will create it later
-  bool found = false;
-  char line[64];
-  while (fr.available() && !found) {
-    int len = 0;
-    while (fr.available() && len < (int)sizeof(line) - 1) {
-      char ch = fr.read();
-      if (ch == '\n') break;
-      if (ch == '\r') continue;  // strip CR
-      line[len++] = ch;
-    }
-    line[len] = '\0';
-    char *p = line;
-    while (*p == ' ' || *p == '\t') p++;
-    if (strncmp(p, "[math]", 6) == 0) { found = true; }
-  }
-  fr.close();
-
-  if (found) {
-    Serial.println("[CFG] [math] section already present.");
-    return;
-  }
-
-  File fa = STORAGE->open("/config.ini", FILE_APPEND);
-  if (!fa) { Serial.println("[CFG] seed_math_config: cannot open for append"); return; }
-  fa.println();
-  fa.println("[math]");
-  fa.printf("high_score = %d\n",           cfg.mr_high_score);
-  fa.printf("hard_high_score = %d\n",      cfg.mr_hard_high_score);
-  fa.printf("seconds = %d\n",              cfg.mr_seconds);
-  fa.printf("easy_max = %d\n",             cfg.mr_easy_max);
-  fa.printf("hard_add_max = %d\n",         cfg.mr_hard_add_max);
-  fa.printf("table_max = %d\n",            cfg.mr_table_max);
-  fa.printf("tilt_percent = %d\n",         cfg.mr_tilt_percent);
-  fa.printf("invert_tilt = %s\n",          cfg.mr_invert_tilt ? "true" : "false");
-  fa.close();
-  Serial.println("[CFG] [math] section seeded into config.ini.");
 }
 
 // ── Ensure [fighterjet] section exists in config.ini ──────────────────────────
@@ -3113,7 +3002,7 @@ static bool asset_fetch_one(const String &url, const String &final_path,
   }
 
   int len = http.getSize();                   // -1 when the server streams chunked
-  if (storageIsInternal && len > 0 && (size_t)len + 16384 > (size_t)FFat.freeBytes()) {
+  if (storageIsInternal && len > 0 && (uint64_t)len + 16384 > storage_free_bytes()) {
     snprintf(err, errlen, "not enough free space on internal flash");
     http.end();
     return false;
@@ -4637,13 +4526,34 @@ void my_disp_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 {
   uint32_t w = area->x2 - area->x1 + 1;
   uint32_t h = area->y2 - area->y1 + 1;
-  // px_map is raw pixel bytes; cast to uint16_t* for RGB565
-  gfx->draw16bitRGBBitmap(area->x1, area->y1, (uint16_t *)px_map, w, h);
+  // px_map is raw pixel bytes; cast to uint16_t* for RGB565.
+  // BOARD_VIEW_X/Y place the 320x172 frame on the panel: 0/0 on the LCD boards,
+  // the centre of the 466x466 round panel on the AMOLED (see board_config.h).
+  gfx->draw16bitRGBBitmap(area->x1 + BOARD_VIEW_X, area->y1 + BOARD_VIEW_Y,
+                          (uint16_t *)px_map, w, h);
   lv_display_flush_ready(disp);  // v9: lv_display_flush_ready (not lv_disp_flush_ready)
 }
 
+#if BOARD_PANEL_NEEDS_EVEN_AREAS
+// CO5300: a partial update must start on an even column/row and span an even
+// number of them. LVGL v9 hands every invalidated area to this event before it
+// renders, so widening it here costs at most one extra pixel per edge. With the
+// viewport offsets also even, the rule then holds in panel coordinates too.
+static void panel_even_area_cb(lv_event_t *e)
+{
+  lv_area_t *a = (lv_area_t *)lv_event_get_param(e);
+  a->x1 &= ~1;
+  a->y1 &= ~1;
+  a->x2 |= 1;
+  a->y2 |= 1;
+}
+#endif
+
 void touchpad_read_cb(lv_indev_t * /*indev*/, lv_indev_data_t *data)
 {
+#if BOARD_IS_AMOLED_175C
+  amoled_touch_read(data);   // CST9217, mapped into the viewport
+#else
   touch_data_t touch_data;
   bsp_touch_read();
   bool pressed = bsp_touch_get_coordinates(&touch_data);
@@ -4654,6 +4564,7 @@ void touchpad_read_cb(lv_indev_t * /*indev*/, lv_indev_data_t *data)
   } else {
     data->state = LV_INDEV_STATE_RELEASED;
   }
+#endif
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -4662,7 +4573,8 @@ void touchpad_read_cb(lv_indev_t * /*indev*/, lv_indev_data_t *data)
 // ══════════════════════════════════════════════════════════════════════════════
 
 // LiPo discharge curve: 4.20V=100% → 3.00V=0%
-// ADC reads through a ÷3 divider: actual_V = analogReadMilliVolts × 3 / 1000
+// BOARD_BATTERY_MV() returns battery millivolts on every board (LCD boards:
+// BAT_ADC through a ÷3 divider, ×3 in board_config.h; AMOLED: AXP2101 gauge)
 static int battery_voltage_to_percent(float v)
 {
   if (v >= 4.20f) return 100;
@@ -4685,8 +4597,8 @@ static const char *battery_icon(int pct)
 // Read current battery percentage (shared by timer + low-bat check)
 static int battery_read_percent()
 {
-  uint16_t mv = analogReadMilliVolts(BAT_PIN);
-  float v     = mv * 3.0f / 1000.0f;
+  uint16_t mv = BOARD_BATTERY_MV();
+  float v     = mv / 1000.0f;
   return battery_voltage_to_percent(v);
 }
 
@@ -4736,8 +4648,16 @@ static void shutdown_execute()
     Serial.printf("[PWR] Timer wakeup set for %ds (%d min early, alarm at %02d:%02d)\n",
                   diff_sec, early / 60, cfg.alarm_hour, cfg.alarm_minute);
   }
+#if BOARD_HAS_EXT0_WAKEUP
+  // BOOT button (active LOW) wakes the board too. It is an RTC GPIO, so its
+  // pull-up is set through the RTC domain to survive into sleep.
+  rtc_gpio_pullup_en((gpio_num_t)BOARD_EXT0_WAKEUP_PIN);
+  rtc_gpio_pulldown_dis((gpio_num_t)BOARD_EXT0_WAKEUP_PIN);
+  esp_sleep_enable_ext0_wakeup((gpio_num_t)BOARD_EXT0_WAKEUP_PIN, 0);
+  Serial.println("[PWR] ...or press BOOT.");
+#endif
   Serial.flush();
-  ledcWrite(GFX_BL, 0);  // blank display
+  BOARD_DISPLAY_SLEEP();  // blank display (AMOLED: panel + touch to sleep too)
   delay(200);
   esp_deep_sleep_start();
 }
@@ -4806,9 +4726,9 @@ static void battery_longpress_cb(lv_event_t *e)
 static void battery_timer_callback(lv_timer_t * /*timer*/)
 {
   char     buf[24];
-  uint16_t raw   = analogRead(BAT_PIN);
-  uint16_t mv    = analogReadMilliVolts(BAT_PIN);
-  float    volts = mv * 3.0f / 1000.0f;
+  uint16_t raw   = BOARD_BATTERY_RAW();
+  uint16_t mv    = BOARD_BATTERY_MV();
+  float    volts = mv / 1000.0f;
   int      pct   = battery_voltage_to_percent(volts);
 
   // ── Update battery screen labels if open ────────────────────────────────
@@ -5454,7 +5374,7 @@ static void tilt_poll_cb(lv_timer_t * /*t*/)
   if (!imuReady || !overlay_cont) return;
 
   imu.update();
-  imu.getAccel(&accelData);
+  imu.getAccel(&accelData); BOARD_IMU_REMAP(accelData);
 
   if (emotion_tilt_active) {
     // ── Emotion GIF mode (upper-left tap) ─────────────────────────────
@@ -5670,8 +5590,8 @@ static void show_battery_screen(void)
   overlay_cont = make_overlay(lv_color_make(14, 14, 26));
 
   // Read immediately for the initial title
-  uint16_t mv_now  = analogReadMilliVolts(BAT_PIN);
-  float    v_now   = mv_now * 3.0f / 1000.0f;
+  uint16_t mv_now  = BOARD_BATTERY_MV();
+  float    v_now   = mv_now / 1000.0f;
   int      pct_now = battery_voltage_to_percent(v_now);
 
   // ── Title: icon + "Battery" + live % (updated by battery_timer_callback) ──
@@ -5708,7 +5628,7 @@ static void show_battery_screen(void)
 
   // ── Row 2: ADC raw ────────────────────────────────────────────────────────
   lv_obj_t *adc_key = lv_label_create(overlay_cont);
-  lv_label_set_text(adc_key, "ADC raw");
+  lv_label_set_text(adc_key, BOARD_BATTERY_RAW_LABEL);   // "ADC raw" / "PMIC mV"
   lv_obj_set_style_text_color(adc_key, lv_color_make(140, 140, 180), 0);
   lv_obj_align(adc_key, LV_ALIGN_LEFT_MID, 24, 4);
   lv_obj_set_ignore_layout(adc_key, true);
@@ -6627,8 +6547,8 @@ static void hb_tick_cb(lv_timer_t *t)
       // All requested repetitions finished — same teardown path as buzzer_stop()
       lv_timer_del(t);
       buzzer_timer  = nullptr;
-      ledcWrite(BUZZER_PIN, 0);
-      ledcChangeFrequency(BUZZER_PIN, 2000, 8); // restore alarm freq
+      BOARD_BUZZER_WRITE(0);
+      BOARD_BUZZER_FREQ(2000); // restore alarm freq
       buzzer_active = false;
       hb_step       = 0;
       hb_seq_done   = 0;
@@ -6641,7 +6561,7 @@ static void hb_tick_cb(lv_timer_t *t)
       // More repeats to go — silence the buzzer and wait 1500 ms before the
       // next pass (mirrors the 1000 ms end-pause of the normal beep pattern,
       // slightly longer here to give the tune a natural breath between verses).
-      ledcWrite(BUZZER_PIN, 0);
+      BOARD_BUZZER_WRITE(0);
       hb_step = 0;
       lv_timer_set_period(t, 1500);
     }
@@ -6650,10 +6570,10 @@ static void hb_tick_cb(lv_timer_t *t)
   uint16_t freq = HB_NOTES[hb_step].freq;
   uint16_t dur  = HB_NOTES[hb_step].ms;
   if (freq == 0) {
-    ledcWrite(BUZZER_PIN, 0);
+    BOARD_BUZZER_WRITE(0);
   } else {
-    ledcChangeFrequency(BUZZER_PIN, freq, 8);
-    ledcWrite(BUZZER_PIN, 128);
+    BOARD_BUZZER_FREQ(freq);
+    BOARD_BUZZER_WRITE(128);
   }
   lv_timer_set_period(t, dur);
   hb_step++;
@@ -6674,7 +6594,7 @@ static void buzzer_start_birthday(int sequences)
 }
 
 // ── Christmas tunes (non-blocking, LVGL-timer-driven) ────────────────────────
-// Played 7-26 December instead of the standard beep pattern (birthdays still win).
+// Played in December instead of the standard beep pattern (birthdays still win).
 // One tune is picked at random per pass, never the same one twice in a row, so
 // an alarm with several beep sequences — or "until touch" — keeps changing.
 //   0 Jingle Bells · 1 We Wish You a Merry Christmas · 2 Deck the Halls
@@ -6752,9 +6672,7 @@ static bool xm_gap_phase = false; // true while the post-note silence is running
 static int  xm_seq_total = 0;     // 0 = repeat until buzzer_stop() (touch to dismiss)
 static int  xm_seq_done  = 0;
 
-// Random tune, never the one that just played. (Only used for the passes after
-// the first one — every alarm/timer starts with Jingle Bells, see
-// buzzer_start_christmas().)
+// Random tune, never the one that just played.
 static int xm_pick_tune()
 {
   int idx = (int)(esp_random() % XM_TUNE_COUNT);
@@ -6768,7 +6686,7 @@ static void xm_tick_cb(lv_timer_t *t)
 {
   // Silence after a sounding note, then fall through to the next note.
   if (xm_gap_phase) {
-    ledcWrite(BUZZER_PIN, 0);
+    BOARD_BUZZER_WRITE(0);
     xm_gap_phase = false;
     lv_timer_set_period(t, XM_GAP);
     return;
@@ -6784,8 +6702,8 @@ static void xm_tick_cb(lv_timer_t *t)
       // Same teardown path as the birthday melody / buzzer_stop()
       lv_timer_del(t);
       buzzer_timer  = nullptr;
-      ledcWrite(BUZZER_PIN, 0);
-      ledcChangeFrequency(BUZZER_PIN, 2000, 8); // restore alarm freq
+      BOARD_BUZZER_WRITE(0);
+      BOARD_BUZZER_FREQ(2000); // restore alarm freq
       buzzer_active = false;
       xm_pos        = 0;
       xm_seq_done   = 0;
@@ -6796,7 +6714,7 @@ static void xm_tick_cb(lv_timer_t *t)
       }
     } else {
       // More passes to go: breathe for 1.5 s, then a different random tune.
-      ledcWrite(BUZZER_PIN, 0);
+      BOARD_BUZZER_WRITE(0);
       xm_tune = xm_pick_tune();
       xm_pos  = 0;
       lv_timer_set_period(t, 1500);
@@ -6809,11 +6727,11 @@ static void xm_tick_cb(lv_timer_t *t)
   xm_pos += 2;
 
   if (freq == 0) {                       // rest
-    ledcWrite(BUZZER_PIN, 0);
+    BOARD_BUZZER_WRITE(0);
     lv_timer_set_period(t, dur);
   } else {
-    ledcChangeFrequency(BUZZER_PIN, freq, 8);
-    ledcWrite(BUZZER_PIN, 128);
+    BOARD_BUZZER_FREQ(freq);
+    BOARD_BUZZER_WRITE(128);
     lv_timer_set_period(t, dur > XM_GAP ? dur - XM_GAP : dur);
     xm_gap_phase = true;                 // next tick = short silence
   }
@@ -6821,16 +6739,13 @@ static void xm_tick_cb(lv_timer_t *t)
 
 static void buzzer_start_christmas(int sequences)
 {
-  // Plays Christmas tunes `sequences` times (0 = until touch). The first pass is
-  // always Jingle Bells; every later pass is a random different tune.
+  // Plays random Christmas tunes `sequences` times (0 = until touch).
   if (buzzer_active) buzzer_stop();
   xm_seq_total = sequences;
   xm_seq_done  = 0;
   xm_pos       = 0;
   xm_gap_phase = false;
-  xm_tune      = 0;                 // index 0 = XM_JINGLE
-  xm_last      = xm_tune;           // so the next random pick can't repeat it
-  Serial.printf("[BUZZ] Christmas tune: %s\n", XM_NAMES[xm_tune]);
+  xm_tune      = xm_pick_tune();
   buzzer_active = true;
   // buzzer_fade_after must already be set by the caller (same as normal alarm)
   buzzer_timer = lv_timer_create(xm_tick_cb, 1, nullptr); // fires immediately
@@ -6841,11 +6756,11 @@ static void buzzer_start_christmas(int sequences)
 static void menu_tone(int freq, int ms)
 {
   if (!cfg.menu_sounds) return;
-  ledcChangeFrequency(BUZZER_PIN, freq, 8);   // change freq on already-attached pin
-  ledcWrite(BUZZER_PIN, 96);
+  BOARD_BUZZER_FREQ(freq);   // change freq on already-attached pin
+  BOARD_BUZZER_WRITE(96);
   delay(ms);
-  ledcWrite(BUZZER_PIN, 0);
-  ledcChangeFrequency(BUZZER_PIN, 2000, 8);   // restore alarm freq
+  BOARD_BUZZER_WRITE(0);
+  BOARD_BUZZER_FREQ(2000);   // restore alarm freq
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -6924,8 +6839,8 @@ static void tune_stop()
   tune_notes = nullptr;
   tune_total = 0;
   tune_step  = 0;
-  ledcWrite(BUZZER_PIN, 0);
-  ledcChangeFrequency(BUZZER_PIN, 2000, 8);   // restore alarm freq
+  BOARD_BUZZER_WRITE(0);
+  BOARD_BUZZER_FREQ(2000);   // restore alarm freq
 }
 
 static void tune_tick_cb(lv_timer_t *t)
@@ -6937,10 +6852,10 @@ static void tune_tick_cb(lv_timer_t *t)
   uint16_t freq = tune_notes[tune_step].freq;
   uint16_t dur  = tune_notes[tune_step].ms;
   if (freq == 0) {
-    ledcWrite(BUZZER_PIN, 0);
+    BOARD_BUZZER_WRITE(0);
   } else {
-    ledcChangeFrequency(BUZZER_PIN, freq, 8);
-    ledcWrite(BUZZER_PIN, 96);
+    BOARD_BUZZER_FREQ(freq);
+    BOARD_BUZZER_WRITE(96);
   }
   lv_timer_set_period(t, dur);
   tune_step++;
@@ -6991,10 +6906,8 @@ static void menu_tone_hi()   { menu_tone(NOTE_HI, 80); }
 // apps_cont declared globally above wifi_poll_cb
 static int         apps_idx       = 0;   // 0=RPS 1=Dice 2=Coin 3=Metro 4=Tennis 5=Rain
                                          // 6=Snake 7=Bingo 8=ToneQuest 9=Fighter Jet
-                                         // 10=Math. Right?  11=Sound (kept last)
-#define APPS_COUNT 12
-#define APP_IDX_MATH   10
-#define APP_IDX_SOUND  11
+                                         // 10=Sound
+#define APPS_COUNT 11
 
 // ── Gyro-dependent apps ──────────────────────────────────────────────────────
 // Tennis Letters (4), Letters Rain (5), Snake Letters (6) and Fighter Jet (9)
@@ -7007,8 +6920,6 @@ static int         apps_idx       = 0;   // 0=RPS 1=Dice 2=Coin 3=Metro 4=Tennis
 //   Bingo (7)          — bn_tap_cb calls numbers on tap; tilt is the alternate.
 //   Fighter Jet (9)    — IS hidden: it steers by tilt (C6) or joystick (S3) and
 //                        has no touch fallback, so it needs a steering device.
-//   Math. Right? (10)  — tilt or joystick is an extra; left/right swipes answer
-//                        on every board, so it never needs hiding.
 //   ToneQuest (8)      — the only app that swaps input method rather than
 //                        hiding. With an IMU the ball is a bubble level; with
 //                        none it takes four-way swipes instead, which answer a
@@ -7070,8 +6981,6 @@ static void tq_game_start(void);
 static void tq_stop(void);
 static void fj_game_start(void);
 static void fj_stop(void);
-static void mr_game_start(void);
-static void mr_stop(void);
 
 // ── Math problem generator ────────────────────────────────────────────────────
 static void math_generate(char *buf, int blen, int opts[4])
@@ -7237,7 +7146,6 @@ static void apps_close()
   bn_stop();
   tq_stop();
   fj_stop();
-  mr_stop();
   if (apps_cont) { lv_obj_del(apps_cont); apps_cont = nullptr; }
   app_subphase = 0;
 }
@@ -7256,7 +7164,6 @@ static void apps_longpress_cb(lv_event_t *e)
     bn_stop();
     tq_stop();
     fj_stop();
-    mr_stop();
     app_subphase = 0;
     apps_carousel_build();
   } else {
@@ -7287,7 +7194,7 @@ static const char *dice_art_roll(int n)
 {
   switch (n) {
     case 1: return
-      "   ______     \n"
+      "    ______    \n"
       "  /\\     \\  \n"
       " /o \\  o  \\ \n"
       "/   o\\_____\\\n"
@@ -7295,7 +7202,7 @@ static const char *dice_art_roll(int n)
       " \\ o/  o  /  \n"
       "  \\/____o/   ";
     case 2: return
-      "   ______     \n"
+      "    ______    \n"
       "  /\\     \\  \n"
       " /  \\  o  \\ \n"
       "/ o  \\_____\\\n"
@@ -7310,7 +7217,7 @@ static const char *dice_art_roll(int n)
       // "|   o   |o/\n"
       // "|     o |/ \n"
       // "'-------'  ";
-      "   ______     \n"
+      "    ______    \n"
       "  /\\ o   \\  \n"
       " /o \\  o  \\ \n"
       "/   o\\___o_\\\n"
@@ -7380,7 +7287,7 @@ static const char *rps_art_shake(bool up)
     "      (_____)    \n"
     "      (_____)    \n"
     "      (____)     \n"
-    "---.__(___)        ";
+    " ---.__(___)       ";
 }
 
 static const char *rps_art(int c)
@@ -7391,7 +7298,7 @@ static const char *rps_art(int c)
     "      (_____)     \n"
     "      (_____)     \n"
     "      (____)      \n"
-    "---.__(___)         ";
+    " ---.__(___)        ";
 
   if (c==2) return
     "    ________      \n"
@@ -7399,7 +7306,7 @@ static const char *rps_art(int c)
     "           ______)\n"
     "          _______)\n"
     "         _______) \n"
-    "---.__________)     ";
+    " ---.__________)    ";
 
   return
     "    _______       \n"
@@ -7407,7 +7314,7 @@ static const char *rps_art(int c)
     "          ______) \n"
     "       __________)\n"
     "      (____)      \n"
-    "---.__(___)         ";
+    " ---.__(___)        ";
 }
 
 static const char *rps_name(int c)
@@ -7452,44 +7359,6 @@ static const char *coin_art(bool heads)
       "                                `'                            '-.|\n";
 }
 
-// ── RPS result: two hands side by side ───────────────────────────────────────
-// Splits both arts on '\n', pads/clips each row to RPS_COL_W columns, and joins
-// them row by row with RPS_GAP spaces. Fixed widths keep both hands aligned in
-// a LEFT-aligned monospace label. Trailing spaces are trimmed per output row.
-#define RPS_COL_W     18
-#define RPS_GAP        1
-#define RPS_ROWS       6
-#define RPS_PAIR_BUF  ((RPS_COL_W * 2 + RPS_GAP + 1) * RPS_ROWS + 1)
-
-static const char *rps_copy_row(const char *src, char *dst)
-{
-  int n = 0;
-  while (*src && *src != '\n') {
-    if (n < RPS_COL_W) dst[n++] = *src;
-    src++;
-  }
-  while (n < RPS_COL_W) dst[n++] = ' ';
-  return (*src == '\n') ? src + 1 : src;
-}
-
-static void rps_pair_text(char *out, size_t cap, const char *left, const char *right)
-{
-  size_t o = 0;
-  for (int r = 0; r < RPS_ROWS; r++) {
-    char row[RPS_COL_W * 2 + RPS_GAP];
-    left  = rps_copy_row(left,  row);
-    for (int g = 0; g < RPS_GAP; g++) row[RPS_COL_W + g] = ' ';
-    right = rps_copy_row(right, row + RPS_COL_W + RPS_GAP);
-
-    int len = (int)sizeof(row);
-    while (len > 0 && row[len - 1] == ' ') len--;
-    if (o + (size_t)len + 2 > cap) break;
-    memcpy(out + o, row, (size_t)len); o += (size_t)len;
-    if (r < RPS_ROWS - 1) out[o++] = '\n';
-  }
-  out[o] = '\0';
-}
-
 // Common bottom hint
 static void app_hint(lv_obj_t *p, const char *text)
 {
@@ -7510,14 +7379,10 @@ static void app_screen_result(int data)
   lv_obj_clean(apps_cont);
   app_subphase = 1;
 
-  // ASCII art must be LEFT-aligned inside the label: CENTER centres every
-  // line independently, and lines of unequal width then shift by half-columns,
-  // shearing the picture. The label is content-sized, so centring the object
-  // (lv_obj_align below) still centres the whole block on screen.
   lv_obj_t *art = lv_label_create(apps_cont);
   lv_obj_set_style_text_font(art, &dejavu_mono_14, 0);
   lv_obj_set_style_text_color(art, lv_color_white(), 0);
-  lv_obj_set_style_text_align(art, LV_TEXT_ALIGN_LEFT, 0);
+  lv_obj_set_style_text_align(art, LV_TEXT_ALIGN_CENTER, 0);
 
   lv_obj_t *res = lv_label_create(apps_cont);
   lv_obj_set_style_text_font(res, &dejavu_mono_16, 0);
@@ -7527,14 +7392,12 @@ static void app_screen_result(int data)
     // RPS: data = user choice, pick cpu now
     int cpu = random(1, 4);
     const char *verdict = rps_result(data, cpu);
-    // You (left) and CPU (right) side by side. The old stacked "%s\nvs\n%s"
-    // needed ~240 bytes in a 120-byte buffer (second hand silently truncated)
-    // and 13 rows would not fit 172px anyway. Side by side: 6 rows, 37 cols
-    // (~312px in dejavu_mono_14). lv_label_set_text copies, so stack is fine.
-    char buf[RPS_PAIR_BUF];
-    rps_pair_text(buf, sizeof(buf), rps_art(data), rps_art(cpu));
+    char buf[120];
+    snprintf(buf, sizeof(buf), "%s\nvs\n%s", rps_art(data), rps_art(cpu));
     lv_label_set_text(art, buf);
-    lv_obj_align(art, LV_ALIGN_TOP_MID, 0, 8);
+    lv_label_set_long_mode(art, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(art, 280);
+    lv_obj_align(art, LV_ALIGN_CENTER, 0, -28);
     lv_label_set_text(res, verdict);
     lv_obj_set_style_text_color(res,
       strcmp(verdict,"TIE!")==0     ? lv_color_make(220,220,60) :
@@ -7545,7 +7408,7 @@ static void app_screen_result(int data)
     // Dice: data = 1-6
     lv_label_set_text(art, dice_art(data));
     lv_obj_align(art, LV_ALIGN_CENTER, 0, -16);
-    char buf[16]; snprintf(buf, sizeof(buf), "Rolled: %d", data);
+    char buf[782]; snprintf(buf, sizeof(buf), "Rolled: %d", data);
     lv_label_set_text(res, buf);
     lv_obj_set_style_text_color(res, lv_color_make(100, 200, 255), 0);
     lv_obj_align(res, LV_ALIGN_BOTTOM_MID, 0, -36);
@@ -7592,8 +7455,10 @@ static void rps_anim_tick_cb(lv_timer_t * /*t*/)
     lv_obj_t *art = lv_label_create(apps_cont);
     lv_obj_set_style_text_font(art, &dejavu_mono_14, 0);
     lv_obj_set_style_text_color(art, lv_color_white(), 0);
-    lv_obj_set_style_text_align(art, LV_TEXT_ALIGN_LEFT, 0);   // see app_screen_result
+    lv_obj_set_style_text_align(art, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_text(art, rps_art(app_anim_result));
+    lv_label_set_long_mode(art, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(art, 290);
     lv_obj_align(art, LV_ALIGN_CENTER, 0, -20);
 
     lv_obj_t *go = lv_label_create(apps_cont);
@@ -7641,7 +7506,7 @@ static void app_gyro_poll_cb(lv_timer_t * /*t*/)
   if (app_subphase < 1) return;                 // not in-game yet
 
   imu.update();
-  imu.getAccel(&accelData);
+  imu.getAccel(&accelData); BOARD_IMU_REMAP(accelData);
 
   float z  = accelData.accelZ;
   float y  = accelData.accelY;
@@ -7690,7 +7555,9 @@ static void app_screen_rps_start()
   app_anim_lbl = lv_label_create(apps_cont);
   lv_obj_set_style_text_font(app_anim_lbl, &dejavu_mono_14, 0);
   lv_obj_set_style_text_color(app_anim_lbl, lv_color_white(), 0);
-  lv_obj_set_style_text_align(app_anim_lbl, LV_TEXT_ALIGN_LEFT, 0);  // see app_screen_result
+  lv_obj_set_style_text_align(app_anim_lbl, LV_TEXT_ALIGN_CENTER, 0);
+  lv_label_set_long_mode(app_anim_lbl, LV_LABEL_LONG_WRAP);
+  lv_obj_set_width(app_anim_lbl, 290);
   lv_label_set_text(app_anim_lbl, rps_art_shake(true));
   lv_obj_align(app_anim_lbl, LV_ALIGN_CENTER, 0, -24);
 
@@ -7716,7 +7583,7 @@ static void app_screen_dice_start()
   app_anim_lbl = lv_label_create(apps_cont);
   lv_obj_set_style_text_font(app_anim_lbl, &dejavu_mono_14, 0);
   lv_obj_set_style_text_color(app_anim_lbl, lv_color_white(), 0);
-  lv_obj_set_style_text_align(app_anim_lbl, LV_TEXT_ALIGN_LEFT, 0);  // see app_screen_result
+  lv_obj_set_style_text_align(app_anim_lbl, LV_TEXT_ALIGN_CENTER, 0);
   lv_label_set_text(app_anim_lbl, dice_art_roll(1));
   lv_obj_align(app_anim_lbl, LV_ALIGN_CENTER, 0, -10);
   app_anim_num = nullptr;
@@ -7763,8 +7630,8 @@ static void metro_build_ui();  // fwd
 // HW timer callback — safe to call ledcWrite from timer task context
 static void metro_hw_off_cb(void *)
 {
-  ledcWrite(BUZZER_PIN, 0);
-  ledcChangeFrequency(BUZZER_PIN, 2000, 8);
+  BOARD_BUZZER_WRITE(0);
+  BOARD_BUZZER_FREQ(2000);
 }
 
 // ── Hardware timer callback (runs in esp_timer task, NOT in LVGL loop) ──────
@@ -7774,8 +7641,8 @@ static void metro_hw_beat_cb(void *)
   int  beat = metro_beat_idx;
   bool down = (beat == 0);
   // Fire buzzer — register write, safe from any task context
-  ledcChangeFrequency(BUZZER_PIN, down ? METRO_TONE_HI : METRO_TONE_LO, 8);
-  ledcWrite(BUZZER_PIN, 110);
+  BOARD_BUZZER_FREQ(down ? METRO_TONE_HI : METRO_TONE_LO);
+  BOARD_BUZZER_WRITE(110);
   // Schedule buzzer off via second hw timer
   if (metro_hw_off_tmr) esp_timer_start_once(metro_hw_off_tmr, METRO_BEEP_MS * 1000ULL);
   // Signal LVGL dot-update timer (consumed in metro_dot_poll_cb)
@@ -7809,8 +7676,8 @@ static void metro_stop_audio()
   if (metro_hw_off_tmr) esp_timer_stop(metro_hw_off_tmr);
   // Stop LVGL dot poll timer
   if (metro_dot_timer) { lv_timer_del(metro_dot_timer); metro_dot_timer = nullptr; }
-  ledcWrite(BUZZER_PIN, 0);
-  ledcChangeFrequency(BUZZER_PIN, 2000, 8);
+  BOARD_BUZZER_WRITE(0);
+  BOARD_BUZZER_FREQ(2000);
   metro_running    = false;
   metro_beat_idx   = 0;
   metro_beat_fired = -1;
@@ -8230,12 +8097,12 @@ static void tl_render()
 static void tl_beep()
 {
   if (!cfg.menu_sounds) return;
-  ledcChangeFrequency(BUZZER_PIN, 800, 8);
-  ledcWrite(BUZZER_PIN, 80);
+  BOARD_BUZZER_FREQ(800);
+  BOARD_BUZZER_WRITE(80);
   // We schedule a 40ms off via a one-shot LVGL timer to avoid blocking
   lv_timer_t *off = lv_timer_create([](lv_timer_t *t){
-    ledcWrite(BUZZER_PIN, 0);
-    ledcChangeFrequency(BUZZER_PIN, 2000, 8);
+    BOARD_BUZZER_WRITE(0);
+    BOARD_BUZZER_FREQ(2000);
     lv_timer_del(t);
   }, 40, nullptr);
   lv_timer_set_repeat_count(off, 1);
@@ -8552,7 +8419,7 @@ static void tl_ball_tick_cb(lv_timer_t * /*t*/)
       tl_ball_y = ny;   // ny == TL_ROWS - 1  (paddle row)
       tl_running = false;
       tl_stop_timers();
-      ledcWrite(BUZZER_PIN, 0);
+      BOARD_BUZZER_WRITE(0);
       tl_render();  // paint ball on paddle row
 
       // Save high score if beaten
@@ -8623,7 +8490,7 @@ static void tl_gyro_tick_cb(lv_timer_t * /*t*/)
   {
     if (!imuReady) return;
     imu.update();
-    imu.getAccel(&accelData);
+    imu.getAccel(&accelData); BOARD_IMU_REMAP(accelData);
 
     const float y = accelData.accelY;
     if      (y >  TL_GYRO_THRESH) step = -1;   // tilt right → paddle moves left
@@ -9137,11 +9004,11 @@ static void lr_spawn_modifier_wave()
 static void lr_beep()
 {
   if (!cfg.menu_sounds) return;
-  ledcChangeFrequency(BUZZER_PIN, 600, 8);
-  ledcWrite(BUZZER_PIN, 80);
+  BOARD_BUZZER_FREQ(600);
+  BOARD_BUZZER_WRITE(80);
   lv_timer_t *off = lv_timer_create([](lv_timer_t *t){
-    ledcWrite(BUZZER_PIN, 0);
-    ledcChangeFrequency(BUZZER_PIN, 2000, 8);
+    BOARD_BUZZER_WRITE(0);
+    BOARD_BUZZER_FREQ(2000);
     lv_timer_del(t);
   }, 40, nullptr);
   lv_timer_set_repeat_count(off, 1);
@@ -9268,7 +9135,7 @@ static void lr_fall_tick_cb(lv_timer_t * /*t*/)
         lr_target_on_screen = false;
         lr_running = false;
         lr_stop_timers();
-        ledcWrite(BUZZER_PIN, 0);
+        BOARD_BUZZER_WRITE(0);
         if (lr_mode == GM_MODE_WORDS) {
           // Words keeps a best, not a last: only a better run is saved.
           lr_prev_best = cfg.lr_words_high_score;
@@ -9338,7 +9205,7 @@ static void lr_gyro_tick_cb(lv_timer_t * /*t*/)
   {
     if (!imuReady) return;
     imu.update();
-    imu.getAccel(&accelData);
+    imu.getAccel(&accelData); BOARD_IMU_REMAP(accelData);
 
     const float y = accelData.accelY;
     if      (y >  LR_GYRO_THRESH) step = -1;   // tilt right → paddle moves left
@@ -9953,11 +9820,11 @@ static void sn_render()
 static void sn_beep()
 {
   if (!cfg.menu_sounds) return;
-  ledcChangeFrequency(BUZZER_PIN, 600, 8);
-  ledcWrite(BUZZER_PIN, 80);
+  BOARD_BUZZER_FREQ(600);
+  BOARD_BUZZER_WRITE(80);
   lv_timer_t *off = lv_timer_create([](lv_timer_t *t){
-    ledcWrite(BUZZER_PIN, 0);
-    ledcChangeFrequency(BUZZER_PIN, 2000, 8);
+    BOARD_BUZZER_WRITE(0);
+    BOARD_BUZZER_FREQ(2000);
     lv_timer_del(t);
   }, 30, nullptr);
   lv_timer_set_repeat_count(off, 1);
@@ -10312,7 +10179,7 @@ static void sn_gyro_tick_cb(lv_timer_t * /*t*/)
 
   if (!imuReady) return;
   imu.update();
-  imu.getAccel(&accelData);
+  imu.getAccel(&accelData); BOARD_IMU_REMAP(accelData);
   float ax = accelData.accelX;
   float ay = accelData.accelY;
 
@@ -10357,7 +10224,7 @@ static void sn_end_game()
 {
   sn_running = false;
   sn_stop_timers();
-  ledcWrite(BUZZER_PIN, 0);
+  BOARD_BUZZER_WRITE(0);
 
   // Final high-score check — handles scoring that continued after the
   // initial win trigger; also ensures sn_won is set so the popup is correct
@@ -10545,24 +10412,16 @@ static void sn_move_tick_cb(lv_timer_t * /*t*/)
 // ══════════════════════════════════════════════════════════════════════════════
 static void gm_select_build();
 
-// "Math. Right?" mode (Easy / Hard), declared here because the carousel below
-// owns the selection; the game itself lives after Fighter Jet.
-static int mr_mode = GM_MODE_EASY;
-
 static int &gm_mode()
 {
-  return apps_idx == 4 ? tl_mode
-       : apps_idx == 5 ? lr_mode
-       : apps_idx == APP_IDX_MATH ? mr_mode
-       : sn_mode;
+  return apps_idx == 4 ? tl_mode : apps_idx == 5 ? lr_mode : sn_mode;
 }
 
 static void gm_start()
 {
-  if      (apps_idx == 4)            tl_game_start();
-  else if (apps_idx == 5)            lr_game_start();
-  else if (apps_idx == APP_IDX_MATH) mr_game_start();
-  else                               sn_game_start();
+  if      (apps_idx == 4) tl_game_start();
+  else if (apps_idx == 5) lr_game_start();
+  else                    sn_game_start();
 }
 
 static void gm_step(int dir)
@@ -10621,10 +10480,9 @@ static lv_obj_t *gm_zone(int x, int w, lv_event_code_t code, lv_event_cb_t cb)
 
 static void gm_select_build()
 {
-  if      (apps_idx == 4)            tl_stop();
-  else if (apps_idx == 5)            lr_stop();
-  else if (apps_idx == APP_IDX_MATH) mr_stop();
-  else                               sn_stop();
+  if      (apps_idx == 4) tl_stop();
+  else if (apps_idx == 5) lr_stop();
+  else                    sn_stop();
   lv_obj_clean(apps_cont);
   app_subphase = 2;
 
@@ -10640,16 +10498,11 @@ static void gm_select_build()
     tennis_cards[GM_MODE_COUNT] = {
       {":-)", "Easy", "Catch the alphabet!"},
       {";-)", "Hard", "Aim your bounces!"},
-    },
-    math_cards[GM_MODE_COUNT] = {
-      {"1+2", "Easy", "Plus and minus!"},
-      {"3x4", "Hard", "Times and divide too!"},
     };
   const int mode = gm_mode();
-  const auto &card = apps_idx == 4            ? tennis_cards[mode]
-                   : apps_idx == 5            ? rain_cards[mode]
-                   : apps_idx == APP_IDX_MATH ? math_cards[mode]
-                   :                            snake_cards[mode];
+  const auto &card = apps_idx == 4 ? tennis_cards[mode]
+                   : apps_idx == 5 ? rain_cards[mode]
+                   :                 snake_cards[mode];
 
   lv_obj_t *larr = lv_label_create(apps_cont);
   lv_label_set_text(larr, LV_SYMBOL_LEFT);
@@ -10923,7 +10776,7 @@ static void bn_gyro_tick_cb(lv_timer_t * /*t*/)
   if (!imuReady || !bn_running || !apps_cont) return;
 
   imu.update();
-  imu.getAccel(&accelData);
+  imu.getAccel(&accelData); BOARD_IMU_REMAP(accelData);
   float y = accelData.accelY;
 
   if (bn_gyro_armed && fabsf(y) > BN_GYRO_HI) {
@@ -11148,14 +11001,14 @@ static void tq_input(int dir);
 static void tq_buzz_on(int freq)
 {
   if (!cfg.menu_sounds) return;
-  ledcChangeFrequency(BUZZER_PIN, freq, 8);
-  ledcWrite(BUZZER_PIN, 96);
+  BOARD_BUZZER_FREQ(freq);
+  BOARD_BUZZER_WRITE(96);
 }
 
 static void tq_buzz_off()
 {
-  ledcWrite(BUZZER_PIN, 0);
-  ledcChangeFrequency(BUZZER_PIN, 2000, 8);   // restore alarm freq
+  BOARD_BUZZER_WRITE(0);
+  BOARD_BUZZER_FREQ(2000);   // restore alarm freq
 }
 
 static void tq_tone_off_cb(lv_timer_t *t)
@@ -11416,7 +11269,7 @@ static void tq_poll_cb(lv_timer_t * /*t*/)
     if (!imuReady) return;
 
     imu.update();
-    imu.getAccel(&accelData);
+    imu.getAccel(&accelData); BOARD_IMU_REMAP(accelData);
 
     const float full = (float)cfg.tq_tilt_percent / 100.0f;
     tx = (float)TQ_CX - (accelData.accelY / full) * (float)TQ_SPAN_X;
@@ -12614,7 +12467,7 @@ static void fj_read_input()
 #endif
   if (imuReady) {
     imu.update();
-    imu.getAccel(&accelData);
+    imu.getAccel(&accelData); BOARD_IMU_REMAP(accelData);
 
     const float sign = (cfg.fj_invert_turn ? -1.0f : 1.0f) * FJ_TURN_SIGN;
     const float dy   = (accelData.accelY - fj_base_y) * sign;
@@ -12713,7 +12566,7 @@ static void fj_cal_step()
 {
   if (!imuReady) { fj_cal_finish(); return; }
   imu.update();
-  imu.getAccel(&accelData);
+  imu.getAccel(&accelData); BOARD_IMU_REMAP(accelData);
   const float ax = accelData.accelX, ay = accelData.accelY;
   const uint32_t now = millis();
 
@@ -13105,785 +12958,6 @@ static void fj_game_start()
 //  END FIGHTER JET
 // ══════════════════════════════════════════════════════════════════════════════
 
-// ══════════════════════════════════════════════════════════════════════════════
-//  MATH. RIGHT?  (apps_idx == APP_IDX_MATH)
-//
-//  A sum appears with an answer that is sometimes right and sometimes wrong:
-//
-//      Score: 4            21s            Best: 9     ← status bar
-//      ▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬                      ← time left, shrinking
-//
-//                     9 + 5 = 13
-//
-//      < X               swipe or tilt              ✓ >
-//
-//  Say whether it is right before the per-exercise countdown (cfg.mr_seconds)
-//  runs out. Right answer → +1 and the next sum. Wrong answer or timeout →
-//  game over. There is no win state; the score is the run of correct answers,
-//  and each mode keeps its own best ([math] high_score / hard_high_score).
-//
-//  Modes (picked on the shared GAME MODE CAROUSEL):
-//    Easy — + and -, results below cfg.mr_easy_max (default 20).
-//    Hard — + and - below cfg.mr_hard_add_max, plus x and / from the times
-//           tables up to cfg.mr_table_max. Divisions always come out whole.
-//
-//  Input — all three are live together, whichever the board has:
-//    SWIPE    right = right, left = wrong. Every board.
-//    TILT     C6 with an IMU. Same axis and sign as the brightness tilt:
-//             accelY < 0 is a tilt to the right. Leaning past tilt_percent
-//             answers; the device then has to come back towards level before
-//             the next sum accepts a tilt, so one held lean cannot answer two.
-//    JOYSTICK S3 with "Extra Games" on. Push right/left, same re-arm rule.
-//             The stick button pauses / resumes / restarts (joy_click_dispatch).
-//  Tap pauses (the sum is hidden while paused), long-press exits.
-//
-//  Wrong answers shown are deliberately plausible: off by 1-3 for + and -,
-//  a neighbouring table fact (off by one of the factors) for x, off by 1-2
-//  for /. Never negative, and in Easy never at or past the result cap, so the
-//  size of a number never gives the answer away.
-//
-//  The high score is written to config.ini once per game (at game over or on
-//  exit), never per answer, to keep flash/SD writes down.
-// ══════════════════════════════════════════════════════════════════════════════
-
-#define MR_STATUS_Y       2    // px — status bar at the TOP for this game
-#define MR_BAR_X          4
-#define MR_BAR_Y         21
-#define MR_BAR_W        312
-#define MR_BAR_H          4
-#define MR_POLL_MS       40    // ms — countdown + tilt/stick, ~25 Hz
-#define MR_SETTLE_MS    300    // ms after a new sum before a lean can answer it
-#define MR_NOTE_MS     1000    // ms a lean may stay un-re-armed before we nag
-#define MR_REARM_F     0.5f    // lean (fraction of the answer threshold) that re-arms
-#define MR_JOY_PUSH    0.6f    // stick deflection that answers (same as carousel paging)
-#define MR_OK_MS        450    // ms of green flash after a correct answer
-#define MR_OVER_MS     1800    // ms the reveal stays readable before the popup
-#define MR_WARN_SEC       5    // last seconds tick and turn red
-#define MR_EQ_MAX_W     304    // px — wider than this drops to the 24 px font
-
-enum { MR_P_ASK = 0, MR_P_FEEDBACK, MR_P_OVER };
-enum { MR_OP_ADD = 0, MR_OP_SUB, MR_OP_MUL, MR_OP_DIV };
-static const char MR_OP_CH[4] = { '+', '-', 'x', '/' };
-
-// mr_mode is declared ahead of the GAME MODE CAROUSEL, which owns it.
-static bool mr_running     = false;
-static bool mr_paused      = false;
-static bool mr_resume_next = false;   // paused during the green flash: next sum on resume
-static bool mr_beat_high   = false;   // this run set a new record
-static bool mr_high_dirty  = false;   // record changed but not yet written to config.ini
-static int  mr_phase       = MR_P_ASK;
-static int  mr_score       = 0;
-
-// The current exercise
-static int  mr_a = 0, mr_b = 0, mr_op = MR_OP_ADD;
-static int  mr_result = 0;            // the true answer
-static int  mr_shown  = 0;            // the answer on screen
-static bool mr_truth  = true;         // mr_shown == mr_result
-static int  mr_last_a = -1, mr_last_b = -1, mr_last_op = -1;
-static bool mr_last_truth = false;
-static int  mr_truth_run  = 0;        // consecutive sums with the same truth value
-
-// Countdown
-static uint32_t mr_ask_t0       = 0;  // millis() the current sum appeared (or resumed)
-static uint32_t mr_deadline     = 0;  // millis() it times out
-static uint32_t mr_remaining_ms = 0;  // banked while paused
-static int      mr_shown_sec    = -1; // last second count drawn
-static int      mr_bar_px       = -1; // last bar width drawn
-static int      mr_bar_tint     = -1; // 0 green, 1 amber, 2 red
-
-// Lean input (tilt or stick)
-static bool mr_armed      = false;
-static int  mr_note_state = -1;       // 0 = input hint, 1 = "level the device"
-
-static lv_obj_t   *mr_score_lbl  = nullptr;
-static lv_obj_t   *mr_time_lbl   = nullptr;
-static lv_obj_t   *mr_hi_lbl     = nullptr;
-static lv_obj_t   *mr_bar        = nullptr;
-static lv_obj_t   *mr_eq_lbl     = nullptr;
-static lv_obj_t   *mr_fix_lbl    = nullptr;   // reveal line under the sum at game over
-static lv_obj_t   *mr_left_lbl   = nullptr;
-static lv_obj_t   *mr_right_lbl  = nullptr;
-static lv_obj_t   *mr_note_lbl   = nullptr;
-static lv_obj_t   *mr_pop        = nullptr;   // game-over popup
-static lv_obj_t   *mr_pause_pop  = nullptr;
-static lv_timer_t *mr_poll_timer = nullptr;
-static lv_timer_t *mr_step_timer = nullptr;   // one-shot: next sum / game-over popup
-static lv_timer_t *mr_beep_timer = nullptr;   // one-shot: silence a beep
-
-static void mr_ask(void);
-static void mr_pause_game(void);
-static void mr_resume_game(void);
-
-// Best score of the mode being played
-static int &mr_high()
-{
-  return mr_mode == GM_MODE_HARD ? cfg.mr_hard_high_score : cfg.mr_high_score;
-}
-
-// Results of + and - stay below this
-static int mr_add_max()
-{
-  return mr_mode == GM_MODE_HARD ? cfg.mr_hard_add_max : cfg.mr_easy_max;
-}
-
-// ── Beeps ────────────────────────────────────────────────────────────────────
-// Non-blocking, with a kept handle so a pending "off" can be cancelled before a
-// tune takes the buzzer (otherwise it would cut the tune's first note short).
-static void mr_beep_cancel()
-{
-  if (mr_beep_timer) { lv_timer_del(mr_beep_timer); mr_beep_timer = nullptr; }
-}
-
-static void mr_beep_off_cb(lv_timer_t *t)
-{
-  lv_timer_del(t);
-  mr_beep_timer = nullptr;
-  ledcWrite(BUZZER_PIN, 0);
-  ledcChangeFrequency(BUZZER_PIN, 2000, 8);   // restore alarm freq
-}
-
-static void mr_beep(int freq, int ms)
-{
-  if (!cfg.menu_sounds) return;
-  if (tune_timer) return;                     // never trample a tune in progress
-  mr_beep_cancel();
-  ledcChangeFrequency(BUZZER_PIN, freq, 8);
-  ledcWrite(BUZZER_PIN, 80);
-  mr_beep_timer = lv_timer_create(mr_beep_off_cb, ms, nullptr);
-  lv_timer_set_repeat_count(mr_beep_timer, 1);
-}
-
-// ── Persist the record (once per game, not per answer) ───────────────────────
-static void mr_flush_high()
-{
-  if (!mr_high_dirty) return;
-  mr_high_dirty = false;
-  save_config();
-}
-
-// ── Exercise generator ───────────────────────────────────────────────────────
-static int mr_wrong_answer()
-{
-  // Upper bound (exclusive) for a believable wrong answer. + and - must stay
-  // under the same cap as the real results, or "21" in Easy would be a giveaway.
-  const int lim = (mr_op <= MR_OP_SUB) ? mr_add_max() : 1000;
-  const int lo  = (mr_op <= MR_OP_SUB) ? 0 : 1;
-
-  for (int tries = 0; tries < 12; tries++) {
-    int d;
-    switch (mr_op) {
-      case MR_OP_MUL: {
-        const int k = random(4);
-        d = (k == 0) ? mr_a : (k == 1) ? mr_b : (k == 2) ? (int)random(1, 3) : 10;
-        break;
-      }
-      case MR_OP_DIV:
-        d = random(1, 3);
-        break;
-      default:
-        d = random(1, 4);
-        if (lim > 30 && random(5) == 0) d = 10;   // the classic tens slip
-        break;
-    }
-    if (random(2)) d = -d;
-    const int c = mr_result + d;
-    if (d == 0 || c == mr_result || c < lo || c >= lim) continue;
-    return c;
-  }
-  return (mr_result + 1 < lim) ? mr_result + 1 : mr_result - 1;
-}
-
-static void mr_new_problem()
-{
-  const int nops = (mr_mode == GM_MODE_HARD) ? 4 : 2;
-  const int amax = mr_add_max();
-  const int tmax = cfg.mr_table_max;
-
-  for (int tries = 0; tries < 4; tries++) {
-    mr_op = random(nops);
-    switch (mr_op) {
-      case MR_OP_ADD:
-        mr_result = random(2, amax);              // 2 .. amax-1
-        mr_a      = random(1, mr_result);         // both operands >= 1
-        mr_b      = mr_result - mr_a;
-        break;
-      case MR_OP_SUB:
-        mr_a      = random(1, amax);              // 1 .. amax-1
-        mr_b      = random(1, mr_a + 1);          // result 0 .. a-1
-        mr_result = mr_a - mr_b;
-        break;
-      case MR_OP_MUL:
-        mr_a      = random(2, tmax + 1);
-        mr_b      = random(1, tmax + 1);
-        if (random(2)) { int t = mr_a; mr_a = mr_b; mr_b = t; }
-        mr_result = mr_a * mr_b;
-        break;
-      default:                                    // MR_OP_DIV — always whole
-        mr_result = random(1, tmax + 1);
-        mr_b      = random(2, tmax + 1);
-        mr_a      = mr_result * mr_b;
-        break;
-    }
-    if (!(mr_op == mr_last_op && mr_a == mr_last_a && mr_b == mr_last_b)) break;
-  }
-  mr_last_op = mr_op; mr_last_a = mr_a; mr_last_b = mr_b;
-
-  // 50/50, but never more than three of the same in a row — a long streak
-  // reads as a pattern and invites guessing.
-  bool truth = random(2);
-  if (mr_truth_run >= 3 && truth == mr_last_truth) truth = !truth;
-  mr_truth_run  = (truth == mr_last_truth) ? mr_truth_run + 1 : 1;
-  mr_last_truth = truth;
-
-  mr_truth = truth;
-  mr_shown = truth ? mr_result : mr_wrong_answer();
-}
-
-// ── Drawing ──────────────────────────────────────────────────────────────────
-static void mr_status_refresh()
-{
-  if (mr_score_lbl) lv_label_set_text_fmt(mr_score_lbl, "Score: %d", mr_score);
-  if (mr_hi_lbl)    lv_label_set_text_fmt(mr_hi_lbl,    "Best: %d",  mr_high());
-}
-
-static void mr_show_equation(lv_color_t col)
-{
-  if (!mr_eq_lbl) return;
-  char buf[32];
-  snprintf(buf, sizeof(buf), "%d %c %d = %d", mr_a, MR_OP_CH[mr_op], mr_b, mr_shown);
-  lv_obj_set_style_text_font(mr_eq_lbl, &lv_font_montserrat_48, 0);
-  lv_label_set_text(mr_eq_lbl, buf);
-  // The widest sums ("12 x 12 = 144") fit at 48 px with a few pixels to spare;
-  // measure anyway so a config at its limits can never clip.
-  lv_obj_update_layout(mr_eq_lbl);
-  if (lv_obj_get_width(mr_eq_lbl) > MR_EQ_MAX_W)
-    lv_obj_set_style_text_font(mr_eq_lbl, &lv_font_montserrat_24, 0);
-  lv_obj_set_style_text_color(mr_eq_lbl, col, 0);
-  lv_obj_align(mr_eq_lbl, LV_ALIGN_CENTER, 0, -8);
-}
-
-// 0 = neither, -1 = "wrong" side lit, +1 = "right" side lit
-static void mr_sides(int lit)
-{
-  if (mr_left_lbl)
-    lv_obj_set_style_text_color(mr_left_lbl,
-      lit < 0 ? lv_color_make(255, 90, 90) : lv_color_make(150, 60, 60), 0);
-  if (mr_right_lbl)
-    lv_obj_set_style_text_color(mr_right_lbl,
-      lit > 0 ? lv_color_make(90, 255, 120) : lv_color_make(60, 150, 80), 0);
-}
-
-static const char *mr_note_text(int state)
-{
-  if (state == 1) return joy_active() ? "centre the stick" : "level the device";
-  if (joy_active()) return "swipe or push";
-  if (imuReady)     return "swipe or tilt";
-  return "swipe";
-}
-
-static void mr_note_set(int state)
-{
-  if (state == mr_note_state || !mr_note_lbl) return;
-  mr_note_state = state;
-  lv_label_set_text(mr_note_lbl, mr_note_text(state));
-  lv_obj_set_style_text_color(mr_note_lbl,
-    state ? lv_color_make(230, 180, 80) : lv_color_make(90, 95, 130), 0);
-}
-
-// Second counter + shrinking bar. Only touches LVGL when something visible
-// changes, since this runs 25 times a second.
-static void mr_time_refresh(uint32_t remaining_ms)
-{
-  const uint32_t total = (uint32_t)cfg.mr_seconds * 1000u;
-  if (remaining_ms > total) remaining_ms = total;
-
-  const int sec = (int)((remaining_ms + 999) / 1000);
-  if (sec != mr_shown_sec) {
-    // Tick the last few seconds — only on a real count-down step, not on the
-    // first draw of a sum or a redraw after resume.
-    const bool tick = (mr_shown_sec > 0 && sec < mr_shown_sec &&
-                       sec > 0 && sec <= MR_WARN_SEC && mr_phase == MR_P_ASK);
-    mr_shown_sec = sec;
-    if (mr_time_lbl) {
-      lv_label_set_text_fmt(mr_time_lbl, "%ds", sec);
-      lv_obj_set_style_text_color(mr_time_lbl,
-        sec <= MR_WARN_SEC ? lv_color_make(255, 90, 90) : lv_color_make(210, 210, 230), 0);
-    }
-    if (tick) mr_beep(NOTE_A5, 35);
-  }
-
-  if (!mr_bar) return;
-  const int px = (int)(((uint64_t)MR_BAR_W * remaining_ms) / (total ? total : 1));
-  if (px != mr_bar_px) {
-    mr_bar_px = px;
-    lv_obj_set_width(mr_bar, px > 0 ? px : 0);
-  }
-  const int tint = (remaining_ms * 2 > total) ? 0 : (remaining_ms * 5 > total) ? 1 : 2;
-  if (tint != mr_bar_tint) {
-    mr_bar_tint = tint;
-    lv_obj_set_style_bg_color(mr_bar,
-      tint == 0 ? lv_color_make(70, 200, 110)
-    : tint == 1 ? lv_color_make(240, 180, 40)
-                : lv_color_make(235, 70, 70), 0);
-  }
-}
-
-// ── Timers ───────────────────────────────────────────────────────────────────
-static void mr_stop_timers()
-{
-  if (mr_poll_timer) { lv_timer_del(mr_poll_timer); mr_poll_timer = nullptr; }
-  if (mr_step_timer) { lv_timer_del(mr_step_timer); mr_step_timer = nullptr; }
-  mr_beep_cancel();
-}
-
-// ── Stop (apps_close / apps_longpress_cb / mode carousel) ────────────────────
-static void mr_stop()
-{
-  const bool was_running = mr_running;
-  mr_flush_high();                  // a record set before a mid-game exit still counts
-  mr_running     = false;
-  mr_paused      = false;
-  mr_resume_next = false;
-  mr_phase       = MR_P_ASK;
-  mr_stop_timers();
-  // Same reason as tq_stop(): a game-over tune runs on the shared tune_timer.
-  if (was_running) tune_stop();
-  mr_score_lbl = mr_time_lbl = mr_hi_lbl = nullptr;
-  mr_bar = mr_eq_lbl = mr_fix_lbl = nullptr;
-  mr_left_lbl = mr_right_lbl = mr_note_lbl = nullptr;
-  mr_pop = mr_pause_pop = nullptr;
-}
-
-static void mr_exit_to_carousel()
-{
-  lv_indev_wait_release(lv_indev_get_act());
-  mr_stop();                        // apps_carousel_build() reaps the objects
-  app_subphase = 0;
-  apps_carousel_build();
-}
-
-// ── Game-over popup ──────────────────────────────────────────────────────────
-static void mr_popup_tap_cb(lv_event_t *e)
-{
-  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-  if (lv_indev_get_gesture_dir(lv_indev_get_act()) != LV_DIR_NONE) return;  // a swipe
-  mr_game_start();
-}
-
-static void mr_popup_longpress_cb(lv_event_t *e)
-{
-  if (lv_event_get_code(e) != LV_EVENT_LONG_PRESSED) return;
-  if (lv_indev_get_gesture_dir(lv_indev_get_act()) != LV_DIR_NONE) return;  // a swipe
-  mr_exit_to_carousel();
-}
-
-static lv_obj_t *mr_popup_box(lv_event_cb_t tap_cb, lv_event_cb_t hold_cb)
-{
-  lv_obj_t *pop = lv_obj_create(apps_cont);
-  lv_obj_set_size(pop, 240, 110);
-  lv_obj_align(pop, LV_ALIGN_CENTER, 0, 6);
-  lv_obj_set_style_bg_color(pop, lv_color_make(10, 14, 34), 0);
-  lv_obj_set_style_bg_opa(pop, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_color(pop, lv_color_make(120, 160, 220), 0);
-  lv_obj_set_style_border_width(pop, 2, 0);
-  lv_obj_set_style_radius(pop, 8, 0);
-  lv_obj_set_style_pad_all(pop, 0, 0);
-  lv_obj_set_scrollable(pop, false);
-  lv_obj_add_event_cb(pop, tap_cb,  LV_EVENT_CLICKED,      nullptr);
-  lv_obj_add_event_cb(pop, hold_cb, LV_EVENT_LONG_PRESSED, nullptr);
-  return pop;
-}
-
-static void mr_show_popup_cb(lv_timer_t *t)
-{
-  lv_timer_del(t);
-  mr_step_timer = nullptr;
-  if (!mr_running || !apps_cont || mr_pop) return;
-
-  lv_obj_t *pop = mr_popup_box(mr_popup_tap_cb, mr_popup_longpress_cb);
-  mr_pop = pop;
-
-  lv_obj_t *title = lv_label_create(pop);
-  if (mr_beat_high) {
-    lv_label_set_text(title, "New High Score!");
-    lv_obj_set_style_text_color(title, lv_color_make(255, 220, 60), 0);
-  } else {
-    lv_label_set_text(title, "Game Over");
-    lv_obj_set_style_text_color(title, lv_color_make(220, 80, 80), 0);
-  }
-  lv_obj_set_style_text_font(title, &lv_font_montserrat_14, 0);
-  lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 8);
-
-  lv_obj_t *score_lbl = lv_label_create(pop);
-  lv_label_set_text_fmt(score_lbl, "Score: %d", mr_score);
-  lv_obj_set_style_text_font(score_lbl, &lv_font_montserrat_16, 0);
-  lv_obj_set_style_text_color(score_lbl, lv_color_white(), 0);
-  lv_obj_align(score_lbl, LV_ALIGN_CENTER, 0, -8);
-
-  lv_obj_t *hi_lbl = lv_label_create(pop);
-  lv_label_set_text_fmt(hi_lbl, "Best: %d", mr_high());
-  lv_obj_set_style_text_font(hi_lbl, &lv_font_montserrat_14, 0);
-  lv_obj_set_style_text_color(hi_lbl, lv_color_make(160, 200, 255), 0);
-  lv_obj_align(hi_lbl, LV_ALIGN_CENTER, 0, 16);
-
-  lv_obj_t *hint = lv_label_create(pop);
-  lv_label_set_text(hint, "tap: play again  hold: exit");
-  lv_obj_set_style_text_font(hint, &lv_font_montserrat_14, 0);
-  lv_obj_set_style_text_color(hint, lv_color_make(80, 80, 120), 0);
-  lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -6);
-}
-
-// ── Pause popup ──────────────────────────────────────────────────────────────
-static void mr_pause_tap_cb(lv_event_t *e)
-{
-  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-  if (lv_indev_get_gesture_dir(lv_indev_get_act()) != LV_DIR_NONE) return;  // a swipe
-  mr_resume_game();
-}
-
-static void mr_pause_longpress_cb(lv_event_t *e)
-{
-  if (lv_event_get_code(e) != LV_EVENT_LONG_PRESSED) return;
-  if (lv_indev_get_gesture_dir(lv_indev_get_act()) != LV_DIR_NONE) return;  // a swipe
-  mr_exit_to_carousel();
-}
-
-static void mr_pause_game()
-{
-  if (!mr_running || mr_paused || mr_phase == MR_P_OVER || !apps_cont) return;
-  mr_paused = true;
-
-  if (mr_phase == MR_P_ASK) {
-    const int32_t rem = (int32_t)(mr_deadline - millis());
-    mr_remaining_ms = rem > 0 ? (uint32_t)rem : 0;
-  } else {                                   // mid green flash
-    if (mr_step_timer) { lv_timer_del(mr_step_timer); mr_step_timer = nullptr; }
-    mr_resume_next = true;
-  }
-  mr_beep_cancel();
-  ledcWrite(BUZZER_PIN, 0);
-  // No thinking time while paused: the sum goes away until play resumes.
-  if (mr_eq_lbl) lv_obj_set_hidden(mr_eq_lbl, true);
-
-  lv_obj_t *pop = mr_popup_box(mr_pause_tap_cb, mr_pause_longpress_cb);
-  mr_pause_pop = pop;
-
-  lv_obj_t *title = lv_label_create(pop);
-  lv_label_set_text(title, "Paused");
-  lv_obj_set_style_text_color(title, lv_color_make(160, 200, 255), 0);
-  lv_obj_set_style_text_font(title, &lv_font_montserrat_14, 0);
-  lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 8);
-
-  lv_obj_t *score_lbl = lv_label_create(pop);
-  lv_label_set_text_fmt(score_lbl, "Score: %d", mr_score);
-  lv_obj_set_style_text_font(score_lbl, &lv_font_montserrat_16, 0);
-  lv_obj_set_style_text_color(score_lbl, lv_color_white(), 0);
-  lv_obj_align(score_lbl, LV_ALIGN_CENTER, 0, 4);
-
-  lv_obj_t *hint = lv_label_create(pop);
-  lv_label_set_text(hint, "tap: continue  hold: exit");
-  lv_obj_set_style_text_font(hint, &lv_font_montserrat_14, 0);
-  lv_obj_set_style_text_color(hint, lv_color_make(80, 80, 120), 0);
-  lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -6);
-}
-
-static void mr_resume_game()
-{
-  if (!mr_running || !mr_paused) return;
-  if (mr_pause_pop) { lv_obj_del(mr_pause_pop); mr_pause_pop = nullptr; }
-  mr_paused = false;
-  if (mr_eq_lbl) lv_obj_set_hidden(mr_eq_lbl, false);
-
-  if (mr_resume_next) {
-    mr_resume_next = false;
-    mr_ask();
-    return;
-  }
-  // Same sum, the time it had left. A lean has to re-arm, so a device that
-  // was set down tilted cannot answer the moment play resumes.
-  const uint32_t now = millis();
-  mr_ask_t0    = now;
-  mr_deadline  = now + mr_remaining_ms;
-  mr_armed     = false;
-  mr_shown_sec = -1;
-  mr_time_refresh(mr_remaining_ms);
-}
-
-// ── Answer handling ──────────────────────────────────────────────────────────
-static void mr_next_cb(lv_timer_t *t)
-{
-  lv_timer_del(t);
-  mr_step_timer = nullptr;
-  if (!mr_running || mr_paused) return;
-  mr_ask();
-}
-
-static void mr_fail(bool timeout)
-{
-  mr_phase = MR_P_OVER;
-  mr_show_equation(lv_color_make(255, 80, 80));
-  mr_note_set(0);
-
-  if (mr_fix_lbl) {
-    char buf[48];
-    if (mr_truth)
-      snprintf(buf, sizeof(buf), "%sIt was right!", timeout ? "Time's up!  " : "");
-    else
-      snprintf(buf, sizeof(buf), "%s%d %c %d = %d", timeout ? "Time's up!  " : "Oops!  ",
-               mr_a, MR_OP_CH[mr_op], mr_b, mr_result);
-    lv_label_set_text(mr_fix_lbl, buf);
-    lv_obj_set_hidden(mr_fix_lbl, false);
-  }
-
-  mr_flush_high();
-  mr_beep_cancel();
-  if (mr_beat_high) tune_play_success();
-  else              tune_play_failure();
-
-  if (mr_step_timer) lv_timer_del(mr_step_timer);
-  mr_step_timer = lv_timer_create(mr_show_popup_cb, MR_OVER_MS, nullptr);
-  lv_timer_set_repeat_count(mr_step_timer, 1);
-}
-
-static void mr_answer(bool said_right)
-{
-  if (!mr_running || mr_paused || mr_phase != MR_P_ASK) return;
-
-  mr_sides(said_right ? +1 : -1);
-  if (said_right != mr_truth) { mr_fail(false); return; }
-
-  mr_score++;
-  if (mr_score > mr_high()) {
-    mr_high()     = mr_score;
-    mr_beat_high  = true;
-    mr_high_dirty = true;
-  }
-  mr_status_refresh();
-
-  mr_phase = MR_P_FEEDBACK;
-  mr_show_equation(lv_color_make(90, 230, 120));
-  mr_beep(NOTE_HI, 70);
-
-  if (mr_step_timer) lv_timer_del(mr_step_timer);
-  mr_step_timer = lv_timer_create(mr_next_cb, MR_OK_MS, nullptr);
-  lv_timer_set_repeat_count(mr_step_timer, 1);
-}
-
-// ── Show the next sum ────────────────────────────────────────────────────────
-static void mr_ask()
-{
-  if (!mr_running) return;
-  mr_new_problem();
-
-  const uint32_t total = (uint32_t)cfg.mr_seconds * 1000u;
-  mr_phase     = MR_P_ASK;
-  mr_armed     = false;
-  mr_ask_t0    = millis();
-  mr_deadline  = mr_ask_t0 + total;
-  mr_shown_sec = -1;
-  mr_bar_px    = -1;
-  mr_bar_tint  = -1;
-
-  mr_show_equation(lv_color_white());
-  if (mr_fix_lbl) lv_obj_set_hidden(mr_fix_lbl, true);
-  mr_sides(0);
-  mr_time_refresh(total);
-}
-
-// ── Lean reading: +1.0 or more = answered "right", -1.0 or less = "wrong" ────
-// Returns false when there is no tilt/stick to read (swipes still work).
-static bool mr_read_lean(float *out)
-{
-#if BOARD_HAS_JOYSTICK
-  if (joy_active()) {
-    *out = joy_x() / MR_JOY_PUSH;            // screen convention: +x = right
-    return true;
-  }
-#endif
-  if (!imuReady) return false;
-  imu.update();
-  imu.getAccel(&accelData);
-  // accelY < 0 is a tilt to the right — the same sign the brightness tilt uses
-  // (and pairs with swipe right), so "right" means the same thing everywhere.
-  float n = -accelData.accelY / ((float)cfg.mr_tilt_percent / 100.0f);
-  if (cfg.mr_invert_tilt) n = -n;
-  *out = n;
-  return true;
-}
-
-// ── Countdown + lean tick ────────────────────────────────────────────────────
-static void mr_poll_cb(lv_timer_t * /*t*/)
-{
-  if (!mr_running || mr_paused || !apps_cont || mr_phase != MR_P_ASK) return;
-
-  const uint32_t now = millis();
-  const int32_t  rem = (int32_t)(mr_deadline - now);
-  if (rem <= 0) {
-    mr_time_refresh(0);
-    mr_fail(true);
-    return;
-  }
-  mr_time_refresh((uint32_t)rem);
-
-  float n;
-  if (!mr_read_lean(&n)) return;
-
-  if (!mr_armed) {
-    const uint32_t age = now - mr_ask_t0;
-    if (age >= MR_SETTLE_MS && fabsf(n) < MR_REARM_F) {
-      mr_armed = true;
-      mr_note_set(0);
-    } else if (age >= MR_NOTE_MS && fabsf(n) >= MR_REARM_F) {
-      mr_note_set(1);                        // still leaning from the last answer
-    }
-    return;
-  }
-
-  if      (n >=  1.0f) mr_answer(true);
-  else if (n <= -1.0f) mr_answer(false);
-}
-
-// ── Touch: swipe answers, tap pauses, hold exits ─────────────────────────────
-// Same three LVGL indev quirks as ToneQuest's SWIPE INPUT notes: the zone
-// clears GESTURE_BUBBLE so the gesture stops here, and CLICKED / LONG_PRESSED
-// that a swipe still produces are recognised by gesture_dir and ignored.
-static void mr_gesture_cb(lv_event_t * /*e*/)
-{
-  switch (lv_indev_get_gesture_dir(lv_indev_get_act())) {
-    case LV_DIR_RIGHT: mr_answer(true);  break;
-    case LV_DIR_LEFT:  mr_answer(false); break;
-    default: break;
-  }
-}
-
-static void mr_tap_cb(lv_event_t *e)
-{
-  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-  if (lv_indev_get_gesture_dir(lv_indev_get_act()) != LV_DIR_NONE) return;  // a swipe
-  mr_pause_game();
-}
-
-static void mr_longpress_cb(lv_event_t *e)
-{
-  if (lv_event_get_code(e) != LV_EVENT_LONG_PRESSED) return;
-  if (lv_indev_get_gesture_dir(lv_indev_get_act()) != LV_DIR_NONE) return;  // a swipe
-  apps_longpress_cb(e);              // app_subphase > 0 → back to the apps carousel
-}
-
-static lv_obj_t *mr_label(const lv_font_t *font, lv_color_t col)
-{
-  lv_obj_t *l = lv_label_create(apps_cont);
-  lv_obj_set_style_text_font(l, font, 0);
-  lv_obj_set_style_text_color(l, col, 0);
-  return l;
-}
-
-// ── Start / restart ──────────────────────────────────────────────────────────
-static void mr_game_start()
-{
-  mr_stop_timers();
-  // "tap: play again" usually lands while the game-over tune is still playing
-  tune_stop();
-  mr_flush_high();
-
-  mr_score       = 0;
-  mr_beat_high   = false;
-  mr_paused      = false;
-  mr_resume_next = false;
-  mr_phase       = MR_P_ASK;
-  mr_last_a = mr_last_b = mr_last_op = -1;
-  mr_truth_run   = 0;
-  mr_note_state  = -1;
-  mr_pop         = nullptr;
-  mr_pause_pop   = nullptr;
-
-  lv_obj_clean(apps_cont);
-  app_subphase = 1;
-
-  // Tap zone first, at the bottom of the z-order. Nothing above it is
-  // clickable, so every press lands here.
-  lv_obj_t *zone = lv_obj_create(apps_cont);
-  lv_obj_set_size(zone, 320, 172);
-  lv_obj_set_pos(zone, 0, 0);
-  lv_obj_set_style_bg_opa(zone, LV_OPA_TRANSP, 0);
-  lv_obj_set_style_border_width(zone, 0, 0);
-  lv_obj_set_style_pad_all(zone, 0, 0);
-  lv_obj_set_style_radius(zone, 0, 0);
-  lv_obj_set_scrollable(zone, false);
-  lv_obj_set_gesture_bubble(zone, false);
-  lv_obj_add_event_cb(zone, mr_tap_cb,       LV_EVENT_CLICKED,      nullptr);
-  lv_obj_add_event_cb(zone, mr_longpress_cb, LV_EVENT_LONG_PRESSED, nullptr);
-  lv_obj_add_event_cb(zone, mr_gesture_cb,   LV_EVENT_GESTURE,      nullptr);
-
-  // Status bar (top): Score left, countdown centre, Best right
-  mr_score_lbl = mr_label(&dejavu_mono_14, lv_color_make(180, 180, 100));
-  lv_obj_set_style_text_align(mr_score_lbl, LV_TEXT_ALIGN_LEFT, 0);
-  lv_obj_set_pos(mr_score_lbl, 4, MR_STATUS_Y);
-  lv_obj_set_size(mr_score_lbl, 120, 16);
-
-  mr_hi_lbl = mr_label(&dejavu_mono_14, lv_color_make(180, 180, 100));
-  lv_obj_set_style_text_align(mr_hi_lbl, LV_TEXT_ALIGN_RIGHT, 0);
-  lv_obj_set_pos(mr_hi_lbl, 196, MR_STATUS_Y);
-  lv_obj_set_size(mr_hi_lbl, 120, 16);
-
-  mr_time_lbl = mr_label(&lv_font_montserrat_16, lv_color_make(210, 210, 230));
-  lv_obj_set_style_text_align(mr_time_lbl, LV_TEXT_ALIGN_CENTER, 0);
-  lv_obj_set_pos(mr_time_lbl, 124, MR_STATUS_Y - 1);
-  lv_obj_set_size(mr_time_lbl, 72, 18);
-
-  // Time bar: a dim track with the fill drawn over it
-  lv_obj_t *track = lv_obj_create(apps_cont);
-  lv_obj_set_size(track, MR_BAR_W, MR_BAR_H);
-  lv_obj_set_pos(track, MR_BAR_X, MR_BAR_Y);
-  lv_obj_set_style_bg_color(track, lv_color_make(25, 30, 55), 0);
-  lv_obj_set_style_bg_opa(track, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_width(track, 0, 0);
-  lv_obj_set_style_pad_all(track, 0, 0);
-  lv_obj_set_style_radius(track, 2, 0);
-  lv_obj_set_scrollable(track, false);
-  lv_obj_set_clickable(track, false);
-
-  mr_bar = lv_obj_create(apps_cont);
-  lv_obj_set_size(mr_bar, MR_BAR_W, MR_BAR_H);
-  lv_obj_set_pos(mr_bar, MR_BAR_X, MR_BAR_Y);
-  lv_obj_set_style_bg_opa(mr_bar, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_width(mr_bar, 0, 0);
-  lv_obj_set_style_pad_all(mr_bar, 0, 0);
-  lv_obj_set_style_radius(mr_bar, 2, 0);
-  lv_obj_set_scrollable(mr_bar, false);
-  lv_obj_set_clickable(mr_bar, false);
-
-  // The sum, and the reveal line under it (only shown at game over)
-  mr_eq_lbl = mr_label(&lv_font_montserrat_48, lv_color_white());
-  lv_obj_align(mr_eq_lbl, LV_ALIGN_CENTER, 0, -8);
-
-  mr_fix_lbl = mr_label(&lv_font_montserrat_16, lv_color_make(120, 230, 140));
-  lv_obj_align(mr_fix_lbl, LV_ALIGN_CENTER, 0, 34);
-  lv_obj_set_hidden(mr_fix_lbl, true);
-
-  // Bottom row: "< X" (wrong) left, "✓ >" (right) right, input hint centre
-  mr_left_lbl = mr_label(&lv_font_montserrat_16, lv_color_make(150, 60, 60));
-  lv_label_set_text(mr_left_lbl, LV_SYMBOL_LEFT " " LV_SYMBOL_CLOSE);
-  lv_obj_align(mr_left_lbl, LV_ALIGN_BOTTOM_LEFT, 8, -6);
-
-  mr_right_lbl = mr_label(&lv_font_montserrat_16, lv_color_make(60, 150, 80));
-  lv_label_set_text(mr_right_lbl, LV_SYMBOL_OK " " LV_SYMBOL_RIGHT);
-  lv_obj_align(mr_right_lbl, LV_ALIGN_BOTTOM_RIGHT, -8, -6);
-
-  mr_note_lbl = mr_label(&dejavu_mono_14, lv_color_make(90, 95, 130));
-  lv_obj_align(mr_note_lbl, LV_ALIGN_BOTTOM_MID, 0, -6);
-  mr_note_set(0);
-
-  mr_running = true;
-  mr_status_refresh();
-  mr_ask();
-  mr_poll_timer = lv_timer_create(mr_poll_cb, MR_POLL_MS, nullptr);
-}
-
-// ══════════════════════════════════════════════════════════════════════════════
-//  END MATH. RIGHT?
-// ══════════════════════════════════════════════════════════════════════════════
-
 // ── App start tap: coin only (rps+dice use their own starters) ────────────────
 static void app_start_tap_cb(lv_event_t *e)
 {
@@ -13909,8 +12983,8 @@ static void app_screen_start()
     app_screen_dice_start();
     return;
   }
-  if ((apps_idx >= 4 && apps_idx <= 6) || apps_idx == APP_IDX_MATH) {
-    gm_select_build();   // Tennis / Math. Right?: Easy or Hard. Letters Rain / Snake Letters: Alphabet or Words
+  if (apps_idx >= 4 && apps_idx <= 6) {
+    gm_select_build();   // Tennis: Easy or Hard. Letters Rain / Snake Letters: Alphabet or Words
     return;
   }
   if (apps_idx == 7) {
@@ -13951,7 +13025,7 @@ static void app_screen_start()
 // without either input having its own idea of what "enter" means.
 static void apps_enter_selected()
 {
-  if (apps_idx == APP_IDX_SOUND) {
+  if (apps_idx == 10) {
     cfg.menu_sounds = !cfg.menu_sounds;
     save_config();
     if (cfg.menu_sounds) menu_tone_hi();  // confirm it's on
@@ -14017,11 +13091,6 @@ static void joy_click_dispatch()
     // Fighter Jet: the click raises the Healing Force Shield. Fire is a forward
     // push of the stick; pause / resume / restart are taps on the touchscreen.
     case 9: fj_shield_activate(); break;
-    case APP_IDX_MATH:
-      if (mr_pop)          mr_game_start();   // game-over popup: play again
-      else if (mr_paused)  mr_resume_game();
-      else if (mr_running) mr_pause_game();
-      break;
     default: break;
   }
 }
@@ -14109,8 +13178,7 @@ static void apps_carousel_build()
     {nullptr,               nullptr},  // item 7 = Bingo!          (rendered inline)
     {nullptr,               nullptr},  // item 8 = ToneQuest       (rendered inline)
     {nullptr,               nullptr},  // item 9 = Fighter Jet     (rendered inline)
-    {nullptr,               nullptr},  // item 10 = Math. Right?   (rendered inline)
-    {nullptr,               nullptr},  // item 11 = Sounds toggle  (rendered inline)
+    {nullptr,               nullptr},  // item 10 = Sounds toggle  (rendered inline)
   };
 
   // Left arrow + zone
@@ -14141,7 +13209,7 @@ static void apps_carousel_build()
     lv_obj_add_event_cb(z,apps_right_cb,LV_EVENT_PRESSED,nullptr);
     lv_obj_add_event_cb(z,apps_longpress_cb,LV_EVENT_LONG_PRESSED,nullptr); }
 
-  if (apps_idx == APP_IDX_SOUND) {
+  if (apps_idx == 10) {
     // ── Sounds toggle (inline, mirrors WiFi toggle in settings) ──────────
     lv_obj_t *sicon = lv_label_create(apps_cont);
     lv_label_set_text(sicon, cfg.menu_sounds ? LV_SYMBOL_VOLUME_MAX : LV_SYMBOL_MUTE);
@@ -14156,33 +13224,6 @@ static void apps_carousel_build()
       cfg.menu_sounds ? lv_color_make(80,200,120) : lv_color_make(180,60,60), 0);
     lv_obj_align(sdesc, LV_ALIGN_CENTER, 0, 28);
     // se_flash(sicon); se_flash(sdesc);
-  } else if (apps_idx == APP_IDX_MATH) {
-    // ── Math. Right? ──────────────────────────────────────────────────────
-    lv_obj_t *name_lbl = lv_label_create(apps_cont);
-    lv_label_set_text(name_lbl, "Math. Right?");
-    lv_obj_set_style_text_font(name_lbl, &lv_font_montserrat_24, 0);
-    lv_obj_set_style_text_color(name_lbl, lv_color_white(), 0);
-    lv_label_set_long_mode(name_lbl, LV_LABEL_LONG_WRAP);
-    lv_obj_set_width(name_lbl, 180);
-    lv_obj_set_style_text_align(name_lbl, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(name_lbl, LV_ALIGN_CENTER, 0, -14);
-
-    lv_obj_t *desc_lbl = lv_label_create(apps_cont);
-    lv_label_set_text(desc_lbl, "Right or wrong? Be quick!");
-    lv_obj_set_style_text_font(desc_lbl, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(desc_lbl, lv_color_make(100, 180, 100), 0);
-    lv_obj_align(desc_lbl, LV_ALIGN_CENTER, 0, 20);
-
-    const int mr_best_any = max(cfg.mr_high_score, cfg.mr_hard_high_score);
-    if (mr_best_any > 0) {
-      lv_obj_t *hs_lbl = lv_label_create(apps_cont);
-      char hs_buf[32];
-      snprintf(hs_buf, sizeof(hs_buf), "Best: %d", mr_best_any);
-      lv_label_set_text(hs_lbl, hs_buf);
-      lv_obj_set_style_text_font(hs_lbl, &lv_font_montserrat_14, 0);
-      lv_obj_set_style_text_color(hs_lbl, lv_color_make(255, 210, 60), 0);
-      lv_obj_align(hs_lbl, LV_ALIGN_CENTER, 0, 44);
-    }
   } else if (apps_idx == 9) {
     // ── Fighter Jet ───────────────────────────────────────────────────────
     lv_obj_t *name_lbl = lv_label_create(apps_cont);
@@ -14369,7 +13410,7 @@ static void apps_carousel_build()
 
   // Hint above dots
   lv_obj_t *hint = lv_label_create(apps_cont);
-  lv_label_set_text(hint, apps_idx == APP_IDX_SOUND ? "tap to toggle  .  hold to exit"
+  lv_label_set_text(hint, apps_idx == 10 ? "tap to toggle  .  hold to exit"
                                         : "tap to play  .  hold to exit");
   lv_obj_set_style_text_font(hint, &lv_font_montserrat_14, 0);
   lv_obj_set_style_text_color(hint, lv_color_make(70, 70, 95), 0);
@@ -15829,12 +14870,15 @@ static void home_screen_init(void)
   lv_timer_set_repeat_count(splash, 1);
 
   // ── Invisible 4-zone touch overlay ───────────────────────────────────────
-  // Landscape 320×172. Each quadrant = 160×86 px.
+  // Landscape 320×172. Each quadrant = 160×86 px — half the application frame
+  // each way, so the zones follow UI_H_RES/UI_V_RES if the frame ever changes.
+  const int16_t ZONE_W = UI_H_RES / 2;
+  const int16_t ZONE_H = UI_V_RES / 2;
   const struct { int16_t x; int16_t y; lv_event_cb_t cb; } zones[4] = {
-    {   0,   0, zone_ul_cb },   // upper-left  → smile GIF
-    { 160,   0, zone_ur_cb },   // upper-right → analog clock
-    {   0,  86, zone_ll_cb },   // lower-left  → WiFi/NTP/date status
-    { 160,  86, zone_lr_cb },   // lower-right → battery
+    {      0,      0, zone_ul_cb },   // upper-left  → smile GIF
+    { ZONE_W,      0, zone_ur_cb },   // upper-right → analog clock
+    {      0, ZONE_H, zone_ll_cb },   // lower-left  → WiFi/NTP/date status
+    { ZONE_W, ZONE_H, zone_lr_cb },   // lower-right → battery
   };
   // Long-press callback for all zones — opens alarm editor
   auto home_longpress = [](lv_event_t *e) {
@@ -15848,7 +14892,7 @@ static void home_screen_init(void)
 
   for (int i = 0; i < 4; i++) {
     lv_obj_t *z = lv_obj_create(scr);
-    lv_obj_set_size(z, 160, 86);
+    lv_obj_set_size(z, ZONE_W, ZONE_H);
     lv_obj_set_pos(z, zones[i].x, zones[i].y);
     lv_obj_set_style_bg_opa(z, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(z, 0, 0);
@@ -15876,8 +14920,10 @@ void setup()
   // ── Wake cause — must be read before any peripheral init ───────────────────
   esp_sleep_wakeup_cause_t wakeup_cause = esp_sleep_get_wakeup_cause();
   boot_millis = millis();
-  // Timer wakeup = alarm auto-wake (only wakeup source configured)
-  boot_from_sleep = (wakeup_cause == ESP_SLEEP_WAKEUP_TIMER);
+  // Timer wakeup = alarm auto-wake. EXT0 = BOOT button, on boards that arm it
+  // (BOARD_HAS_EXT0_WAKEUP); it never fires anywhere else.
+  boot_from_sleep = (wakeup_cause == ESP_SLEEP_WAKEUP_TIMER
+                  || wakeup_cause == ESP_SLEEP_WAKEUP_EXT0);
 
   // Snapshot RTC time immediately if waking from sleep
   if (boot_from_sleep) {
@@ -15896,14 +14942,17 @@ void setup()
   Serial.printf("[BOOT] %s  fw %s\n", BOARD_NAME, FW_VERSION);
   Serial.printf("[BOOT] PSRAM %s  internal FS %s\n",
                 psramFound() ? "yes" : "no",
+                BOARD_HAS_LITTLEFS    ? "yes (LittleFS)" :
                 BOARD_HAS_INTERNAL_FS ? "yes (FFat)" : "no");
   Serial.printf("[BOOT] Wake cause: %s\n",
     wakeup_cause == ESP_SLEEP_WAKEUP_TIMER     ? "TIMER — alarm auto-wake" :
+    wakeup_cause == ESP_SLEEP_WAKEUP_EXT0      ? "EXT0 — BOOT button" :
     wakeup_cause == ESP_SLEEP_WAKEUP_UNDEFINED ? "cold boot / RESET button" : "other");
 
   // ── Generate AP/web PIN — must happen before any WiFi or web-server call ──
   generate_ap_pin();
 
+#if BOARD_HAS_SD
   // ── Step 1: Pull ALL SPI CS lines HIGH before the bus starts ──────────────
   // This prevents any device from misinterpreting the SPI init sequence.
   Serial.println("[1] Pulling CS pins HIGH...");
@@ -15923,6 +14972,19 @@ void setup()
                 SD_SCK, SD_MISO, SD_MOSI, SD_CS);
   SPI.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
   Serial.println("    Done.");
+#else
+  Serial.println("[1-2] No TF slot on this board — SPI bus not started.");
+#endif
+
+#if BOARD_HAS_PMIC
+  // ── Step 2b: Shared I2C bus + PMIC ───────────────────────────────────────
+  // AMOLED: touch, IMU, PMIC and the audio codec all hang off one bus, and the
+  // codec is configured in step 3, so the bus has to be up before any of them.
+  // The Wire.begin() in step 4 then finds it running and does nothing.
+  Serial.printf("[2b] Wire.begin(SDA=%d, SCL=%d) + PMIC...\n", Touch_I2C_SDA, Touch_I2C_SCL);
+  Wire.begin(Touch_I2C_SDA, Touch_I2C_SCL);
+  BOARD_PMIC_INIT();
+#endif
 
   // ── Step 3: Display ───────────────────────────────────────────────────────
   Serial.println("[3] Initialising display...");
@@ -15931,21 +14993,20 @@ void setup()
   } else {
     Serial.println("    gfx->begin() OK.");
   }
-  lcd_reg_init();
+  BOARD_PANEL_INIT();          // JD9853 register init on the LCDs; nothing on the AMOLED
   gfx->setRotation(ROTATION);
   gfx->fillScreen(RGB565_BLACK);
   // PWM backlight at 50% — replaces raw digitalWrite(HIGH)
   backlight_init();
   // Buzzer pin — attach PWM channel now so first beep has no latency
-  ledcAttach(BUZZER_PIN, 2000, 8);
-  ledcWrite(BUZZER_PIN, 0);  // ensure silence at boot
+  // (AMOLED: I2S + ES8311 + tone task instead)
+  BOARD_BUZZER_INIT();  // ensure silence at boot
   Serial.println("    Display ready.");
 
   // ── Step 4: Touch ─────────────────────────────────────────────────────────
   Serial.println("[4] Initialising touch...");
   Wire.begin(Touch_I2C_SDA, Touch_I2C_SCL);
-  bsp_touch_init(&Wire, Touch_RST, Touch_INT,
-                 gfx->getRotation(), gfx->width(), gfx->height());
+  BOARD_TOUCH_INIT();          // AXS5106L on the LCDs, CST9217 on the AMOLED
   Serial.println("    Touch ready.");
 
   // ── IMU (QMI8658) — shares the I2C bus already started for touch ─────────
@@ -15972,6 +15033,7 @@ void setup()
   // inserting one can never leave you silently reading a stale internal copy.
   // Exactly one backend ends up live in STORAGE — never both.
   Serial.println("[5] Mounting storage...");
+#if BOARD_HAS_SD
   Serial.printf("    SD: CS=%d  SCK=%d  MISO=%d  MOSI=%d  speed=4MHz\n",
                 SD_CS, SD_SCK, SD_MISO, SD_MOSI);
 
@@ -15992,6 +15054,9 @@ void setup()
     mounted = SD.begin(SD_CS, SPI, 1000000);
     Serial.printf("    Retry returned: %s\n", mounted ? "true" : "false");
   }
+#else
+  const bool mounted = false;   // no TF slot — straight to internal flash
+#endif
 
   if (mounted) {
     uint8_t  cardType = SD.cardType();
@@ -16023,9 +15088,11 @@ void setup()
     }
 #endif
   } else {
+#if BOARD_HAS_SD
     Serial.println("    No SD card (not inserted, unformatted, or wiring).");
-    sdCardAvailable = false;
     SD.end();
+#endif
+    sdCardAvailable = false;
 
 #if BOARD_HAS_INTERNAL_FS
     // Fall back to the on-chip FAT partition. begin(true) formats it on first
@@ -16041,6 +15108,22 @@ void setup()
                     (unsigned)(FFat.freeBytes()  / 1024));
     } else {
       Serial.println("    ERROR: FFat mount/format failed.");
+    }
+#elif BOARD_HAS_LITTLEFS
+    // AMOLED: the 'spiffs' partition of partitions/esp32s3-amoled175c-littlefs-
+    // 16MB.csv, formatted on first use exactly like FFat above. Ten file slots
+    // (the library default): there is no card cache competing for heap here,
+    // and the board has PSRAM.
+    Serial.println("    Mounting internal flash (LittleFS)...");
+    if (LittleFS.begin(true)) {
+      STORAGE           = &LittleFS;
+      storageIsInternal = true;
+      storageAvailable  = true;
+      Serial.printf("    LittleFS mounted OK — %u KB total, %u KB free\n",
+                    (unsigned)(LittleFS.totalBytes() / 1024),
+                    (unsigned)((LittleFS.totalBytes() - LittleFS.usedBytes()) / 1024));
+    } else {
+      Serial.println("    ERROR: LittleFS mount/format failed (partition table?).");
     }
 #else
     Serial.println("    This board has no internal FAT partition "
@@ -16069,7 +15152,6 @@ void setup()
     seed_snake_config();        // append [snake] section if not yet present
     seed_tonequest_config();    // append [tonequest] section if not yet present
     seed_fighterjet_config();   // append [fighterjet] section if not yet present
-    seed_math_config();         // append [math] section if not yet present
 #if BOARD_HAS_JOYSTICK
     seed_joystick_config();     // append [joystick] section if not yet present
 #endif
@@ -16116,11 +15198,14 @@ void setup()
   lv_log_register_print_cb(my_print);
 #endif
 
-  screenWidth  = gfx->width();
-  screenHeight = gfx->height();
+  // The application frame, not the panel: identical on the LCD boards (the
+  // rotated panel is 320x172), and the centred viewport on the AMOLED.
+  screenWidth  = UI_H_RES;
+  screenHeight = UI_V_RES;
   // ── LVGL v9 display driver ───────────────────────────────────────────────
-  // 20-line partial render buffer. GIFs are 160×86 so RAM is not a bottleneck.
-  uint32_t bufSize = screenWidth * 20 * sizeof(uint16_t);
+  // 20-line partial render buffer (40 on the AMOLED, see BOARD_LVGL_BUF_LINES).
+  // GIFs are 160×86 so RAM is not a bottleneck.
+  uint32_t bufSize = screenWidth * BOARD_LVGL_BUF_LINES * sizeof(uint16_t);
   uint8_t *disp_buf = (uint8_t *)heap_caps_malloc(bufSize, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   if (!disp_buf) disp_buf = (uint8_t *)heap_caps_malloc(bufSize, MALLOC_CAP_8BIT);
   if (!disp_buf) { Serial.println("LVGL buffer alloc failed!"); return; }
@@ -16130,6 +15215,9 @@ void setup()
   // LV_DISPLAY_RENDER_MODE_PARTIAL = buffer smaller than full screen (saves RAM)
   lv_display_set_buffers(disp, disp_buf, nullptr, bufSize, LV_DISPLAY_RENDER_MODE_PARTIAL);
   lv_display_set_color_format(disp, LV_COLOR_FORMAT_RGB565);
+#if BOARD_PANEL_NEEDS_EVEN_AREAS
+  lv_display_add_event_cb(disp, panel_even_area_cb, LV_EVENT_INVALIDATE_AREA, nullptr);
+#endif
 
   // ── v9 input driver ─────────────────────────────────────────────────────
   lv_indev_t *indev = lv_indev_create();
@@ -16199,8 +15287,8 @@ void setup()
   // empty-battery icon (no text, no countdown) for 5 s then deep-sleep.
   // Mirrors iPhone behaviour: clean, silent, no user interaction required.
   {
-    uint16_t mv  = analogReadMilliVolts(BAT_PIN);
-    float    v   = mv * 3.0f / 1000.0f;
+    uint16_t mv  = BOARD_BATTERY_MV();
+    float    v   = mv / 1000.0f;
     int      pct = battery_voltage_to_percent(v);
     Serial.printf("[BAT] Boot check: %.2fV = %d%%\n", v, pct);
 
@@ -16220,7 +15308,7 @@ void setup()
       uint32_t t0 = millis();
       while (millis() - t0 < 5000) { lv_timer_handler(); delay(5); }
 
-      ledcWrite(GFX_BL, 0);   // blank backlight
+      BOARD_DISPLAY_SLEEP();   // blank backlight
       delay(100);
       // No wakeup source — device sleeps until RESET is pressed
       esp_deep_sleep_start();

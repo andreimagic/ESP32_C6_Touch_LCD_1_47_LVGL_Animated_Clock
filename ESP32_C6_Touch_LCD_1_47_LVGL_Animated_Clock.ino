@@ -69,7 +69,7 @@
 
 // ─── Firmware version ─────────────────────────────────────────────────────
 // Bump this on every release. Shown on the battery screen.
-#define FW_VERSION      "v3.11.0"
+#define FW_VERSION      "v3.11.1"
 
 // ─── Runtime configuration ───────────────────────────────────────────────────
 // Loaded from /config.ini on the SD card at boot.
@@ -217,7 +217,7 @@ struct AppConfig {
   char birthday_dates[8][16]  = {"01-01-1970","06-08-2017"};   // [birthdays] dates (comma-separated)
   int  birthday_count         = 2;   // number of parsed birthday entries
 
-  // [christmas] enabled — December GIF + Christmas tunes on alarm/timer.
+  // [christmas] enabled — Christmas GIF + tunes on alarm/timer, 7-26 December.
   // Default true; set false for households that do not celebrate Christmas.
   // Birthdays are unaffected either way.
   bool christmas_enabled      = true;
@@ -272,7 +272,7 @@ struct AppConfig {
 #define GIF_ALARM_PATH    "S:/cruzr_emotions/alarm_animation.gif"
 #define GIF_TIMER_PATH    "S:/cruzr_emotions/timer_animation.gif"
 #define GIF_BIRTHDAY_PATH "S:/cruzr_emotions/happybirthday.gif"
-#define GIF_CHRISTMAS_PATH "S:/cruzr_emotions/christmas.gif"   // all of December; birthdays override
+#define GIF_CHRISTMAS_PATH "S:/cruzr_emotions/christmas.gif"   // 7-26 December; birthdays override
 
 // Same directory as the paths above, without the LVGL drive letter — filesystem
 // calls (SD./FFat./STORAGE->) never take one.
@@ -1085,9 +1085,14 @@ static bool is_birthday_today()
 
 // ══════════════════════════════════════════════════════════════════════════════
 //  CHRISTMAS SEASON
-//  True for the whole of December (local time) unless [christmas] enabled = false.
+//  True from 7 December to 26 December inclusive (local time), unless
+//  [christmas] enabled = false. From 27 December until 6 December the regular
+//  alarm/timer GIF and beeps are used again.
 //  Birthdays always win over it — every caller checks is_birthday_today() first.
 // ══════════════════════════════════════════════════════════════════════════════
+#define XMAS_FIRST_DAY  7    // 7 December
+#define XMAS_LAST_DAY   26   // 26 December (inclusive)
+
 static bool is_christmas_season()
 {
   if (!cfg.christmas_enabled) return false;   // [christmas] enabled = false
@@ -1095,7 +1100,8 @@ static bool is_christmas_season()
   if (now < 1735689600UL) return false; // RTC not yet valid
   struct tm t;
   localtime_r(&now, &t);
-  return (t.tm_mon == 11);              // tm_mon is 0-based: 11 = December
+  return (t.tm_mon == 11 &&             // tm_mon is 0-based: 11 = December
+          t.tm_mday >= XMAS_FIRST_DAY && t.tm_mday <= XMAS_LAST_DAY);
 }
 
 // Seasonal GIF if it is actually on the storage, otherwise the normal one.
@@ -1109,7 +1115,7 @@ static const char *gif_or_fallback(const char *preferred, const char *fallback)
 }
 
 // Returns the correct alarm/timer GIF path.
-// Priority: birthday  >  Christmas (December)  >  normal animation.
+// Priority: birthday  >  Christmas (7-26 December)  >  normal animation.
 static const char *alarm_gif_path() {
   if (is_birthday_today())    return GIF_BIRTHDAY_PATH;
   if (is_christmas_season())  return gif_or_fallback(GIF_CHRISTMAS_PATH, GIF_ALARM_PATH);
@@ -1223,9 +1229,9 @@ R"INI(
 dates = 01-01-1970,06-08-2017
 
 [christmas]
-# true = in December the alarm and timer show christmas.gif and play random
-# Christmas tunes (birthdays still take priority). false = never, for
-# households that do not celebrate Christmas.
+# true = from 7 to 26 December the alarm and timer show christmas.gif and play
+# Christmas tunes, starting with Jingle Bells (birthdays still take priority).
+# false = never, for households that do not celebrate Christmas.
 enabled = true
 
 [tennis]
@@ -6668,7 +6674,7 @@ static void buzzer_start_birthday(int sequences)
 }
 
 // ── Christmas tunes (non-blocking, LVGL-timer-driven) ────────────────────────
-// Played in December instead of the standard beep pattern (birthdays still win).
+// Played 7-26 December instead of the standard beep pattern (birthdays still win).
 // One tune is picked at random per pass, never the same one twice in a row, so
 // an alarm with several beep sequences — or "until touch" — keeps changing.
 //   0 Jingle Bells · 1 We Wish You a Merry Christmas · 2 Deck the Halls
@@ -6746,7 +6752,9 @@ static bool xm_gap_phase = false; // true while the post-note silence is running
 static int  xm_seq_total = 0;     // 0 = repeat until buzzer_stop() (touch to dismiss)
 static int  xm_seq_done  = 0;
 
-// Random tune, never the one that just played.
+// Random tune, never the one that just played. (Only used for the passes after
+// the first one — every alarm/timer starts with Jingle Bells, see
+// buzzer_start_christmas().)
 static int xm_pick_tune()
 {
   int idx = (int)(esp_random() % XM_TUNE_COUNT);
@@ -6813,13 +6821,16 @@ static void xm_tick_cb(lv_timer_t *t)
 
 static void buzzer_start_christmas(int sequences)
 {
-  // Plays random Christmas tunes `sequences` times (0 = until touch).
+  // Plays Christmas tunes `sequences` times (0 = until touch). The first pass is
+  // always Jingle Bells; every later pass is a random different tune.
   if (buzzer_active) buzzer_stop();
   xm_seq_total = sequences;
   xm_seq_done  = 0;
   xm_pos       = 0;
   xm_gap_phase = false;
-  xm_tune      = xm_pick_tune();
+  xm_tune      = 0;                 // index 0 = XM_JINGLE
+  xm_last      = xm_tune;           // so the next random pick can't repeat it
+  Serial.printf("[BUZZ] Christmas tune: %s\n", XM_NAMES[xm_tune]);
   buzzer_active = true;
   // buzzer_fade_after must already be set by the caller (same as normal alarm)
   buzzer_timer = lv_timer_create(xm_tick_cb, 1, nullptr); // fires immediately

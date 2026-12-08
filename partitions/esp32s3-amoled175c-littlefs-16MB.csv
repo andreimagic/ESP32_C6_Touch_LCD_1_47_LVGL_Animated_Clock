@@ -1,0 +1,26 @@
+# ESP32-S3-Touch-AMOLED-1.75C (16MB flash): 3MB app + 3MB OTA slot + 9.9MB LittleFS.
+#
+# The S3 LCD board's app3M_fat9M_16MB preset, byte for byte, with the data
+# partition switched from FAT to LittleFS. This board has no TF slot, so the
+# data partition is the only place config.ini, the GIFs and the macroPad
+# scripts can live.
+#
+# Why the partition is called 'spiffs' although it holds LittleFS: that is the
+# label LittleFS.begin() mounts by default, and the label (and subtype) the
+# Arduino IDE "Upload LittleFS to Pico/ESP8266/ESP32" plugin looks for when it
+# writes the data/ folder. Renaming it would break both.
+#
+# app1 is reserved for OTA, which is out of scope for issue #88: nothing writes
+# it yet, and otadata/boot_app0 keep the board booting app0 meanwhile.
+#
+# Applied to the AMOLED build only, via board-targets.json "partitions" — see
+# .github/scripts/partition-props.sh. Arduino IDE: Tools > Partition Scheme >
+# "Custom", with this file copied next to the sketch as partitions.csv.
+#
+# Name,   Type, SubType,  Offset,   Size,     Flags
+nvs,      data, nvs,      0x9000,   0x5000,
+otadata,  data, ota,      0xe000,   0x2000,
+app0,     app,  ota_0,    0x10000,  0x300000,
+app1,     app,  ota_1,    0x310000, 0x300000,
+spiffs,   data, spiffs,   0x610000, 0x9E0000,
+coredump, data, coredump, 0xFF0000, 0x10000,

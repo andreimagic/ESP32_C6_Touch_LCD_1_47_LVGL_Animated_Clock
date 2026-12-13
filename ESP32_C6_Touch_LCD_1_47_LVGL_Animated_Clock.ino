@@ -18,6 +18,8 @@
  *          The S3 board has no accelerometer, so tilt-to-brightness and the
  *          three tilt-steered games (Tennis Letters, Letters Rain, Snake
  *          Letters) are hidden from the apps carousel on that target.
+ *          "Math. Right?" works on both: tilt (C6) or joystick (S3), and
+ *          left/right swipes everywhere.
  *
  * lv_conf.h requirements:
  *   LV_USE_GIF             = 1
@@ -67,7 +69,7 @@
 
 // ─── Firmware version ─────────────────────────────────────────────────────
 // Bump this on every release. Shown on the battery screen.
-#define FW_VERSION      "v3.10.0"
+#define FW_VERSION      "v4.0.0"
 
 // ─── Runtime configuration ───────────────────────────────────────────────────
 // Loaded from /config.ini on the SD card at boot.
@@ -105,6 +107,14 @@ enum JoyPaddleMode : uint8_t { JPM_DIRECTION = 0, JPM_POSITION = 1 };
 #define WORDS_MAX 24
 #define WORD_LEN  16
 
+// Button shortcuts (AMOLED: PWR / BOOT multi-clicks and BOOT+PWR). The order
+// is the order of the on-device picker; the key is what config.ini stores.
+enum : uint8_t {
+  SC_NONE = 0, SC_GLANCE, SC_ANALOG, SC_BATTERY, SC_TIMER, SC_STOPWATCH, SC_ALARM, SC_MUTE,
+  SC_WIFI, SC_SLEEP, SC_FLASHLIGHT, SC_METRONOME, SC_TUNER, SC_VOLUME,
+  SC_DICE, SC_COIN, SC_BINGO, SC_SMILE, SC_MACRO, SC_COUNT
+};
+
 struct AppConfig {
   char wifi_ssid[64]                 = "myhomewifi";     // [wifi] ssid
   char wifi_password[64]             = "changeme";       // [wifi] password
@@ -124,11 +134,24 @@ struct AppConfig {
   int  alarm_beep_sequences          = 5;       // [alarm] beep_sequences (0=until touch)
   int  timer_hours                   = 0;       // [timer] hours
   int  timer_minutes                 = 0;       // [timer] minutes
+  int  timer_seconds                 = 0;       // [timer] seconds (set on the AMOLED's round editor)
   int  timer_beep_sequences          = 3;       // [timer] beep_sequences
   bool anim_schedule_enabled         = true;    // [animation] schedule
   int  anim_duration_sec             = 10;      // [animation] duration
   bool menu_sounds                   = true;    // [menu] sounds
   uint8_t usb_persona                = USB_HID_SERIAL;  // [usb] mode (S3 only, see UsbPersona)
+  // [shortcuts] — AMOLED only; parsed everywhere, written only there
+  uint8_t sc_pwr2_dark               = SC_GLANCE;
+  uint8_t sc_pwr3_dark               = SC_FLASHLIGHT;
+  uint8_t sc_pwr2_on                 = SC_TIMER;
+  uint8_t sc_pwr3_on                 = SC_FLASHLIGHT;
+  uint8_t sc_boot2                   = SC_NONE;
+  uint8_t sc_boot3                   = SC_NONE;
+  uint8_t sc_combo                   = SC_MUTE;
+  char    sc_macro[48]               = "";       // macroPad script the macro shortcut types
+  int  audio_volume                  = 80;      // [audio] volume 0-100 — read/written only on
+                                                // speaker boards (BOARD_HAS_VOLUME_CONTROL);
+                                                // this struct precedes board_config.h, so no #if
   // ── [joystick] — KY-023 on boards with no IMU (see BOARD_HAS_JOYSTICK) ────
   // Ignored, and never written to config.ini, on a board that has an IMU.
   bool joy_extra_games   = false;          // [joystick] extra_games — master switch
@@ -183,6 +206,14 @@ struct AppConfig {
   int  tq_flash_ms                 = 420;       // [tonequest] flash_ms (dome lit + tone, per playback step)
   int  tq_gap_ms                   = 220;       // [tonequest] gap_ms (silence between playback steps)
   int  tq_tilt_percent             = 55;        // [tonequest] tilt_percent (% of 1 g that pins the ball to an edge)
+  int  mr_high_score               = 0;         // [math] high_score (Easy mode best, in correct answers)
+  int  mr_hard_high_score          = 0;         // [math] hard_high_score (Hard mode best)
+  int  mr_seconds                  = 30;        // [math] seconds (time per exercise, 3-120)
+  int  mr_easy_max                 = 20;        // [math] easy_max (Easy: + and - results stay below this, 5-100)
+  int  mr_hard_add_max             = 20;        // [math] hard_add_max (Hard: + and - results stay below this, 5-100)
+  int  mr_table_max                = 10;        // [math] table_max (Hard: x and / use the tables up to this, 2-12)
+  int  mr_tilt_percent             = 35;        // [math] tilt_percent (% of 1 g sideways that answers, 15-90)
+  bool mr_invert_tilt              = false;     // [math] invert_tilt (flip which side is "right")
   int  fj_high_score               = 0;         // [fighterjet] high_score (most rounds survived)
   int  fj_start_enemies            = 2;         // [fighterjet] start_enemies (enemies in round 1)
   int  fj_per_round                = 1;         // [fighterjet] enemies_per_round (added each round)
@@ -207,11 +238,28 @@ struct AppConfig {
   char birthday_dates[8][16]  = {"01-01-1970","06-08-2017"};   // [birthdays] dates (comma-separated)
   int  birthday_count         = 2;   // number of parsed birthday entries
 
-  // [christmas] enabled — December GIF + Christmas tunes on alarm/timer.
+  // [christmas] enabled — Christmas GIF + tunes on alarm/timer, 7-26 December.
   // Default true; set false for households that do not celebrate Christmas.
   // Birthdays are unaffected either way.
   bool christmas_enabled      = true;
 } cfg;
+
+static const char *const SC_KEYS[SC_COUNT] = {
+  "none", "glance", "analog", "battery", "timer", "stopwatch", "alarm", "mute",
+  "wifi", "sleep", "flashlight", "metronome", "tuner", "volume",
+  "dice", "coin", "bingo", "smile", "macro"
+};
+static const char *const SC_LABELS[SC_COUNT] = {
+  "None", "Time glance", "Analog clock", "Battery", "Timer start/stop",
+  "Stopwatch", "Alarm on/off", "Sounds on/off", "WiFi off/on", "Deep sleep", "Flashlight",
+  "Metronome", "Guitar Tuner", "Volume", "Roll dice", "Flip a coin",
+  "Bingo", "Smile / jiggler", "macroPad"
+};
+static uint8_t sc_from_key(const char *v)
+{
+  for (int i = 0; i < SC_COUNT; i++) if (strcmp(v, SC_KEYS[i]) == 0) return (uint8_t)i;
+  return SC_NONE;
+}
 
 // ─── Board configuration ─────────────────────────────────────────────────────
 // Every pin assignment and per-board capability flag lives in board_config.h,
@@ -224,6 +272,9 @@ struct AppConfig {
 #include "board_config.h"
 #if BOARD_HAS_LITTLEFS
   #include <LittleFS.h>    // AMOLED: no TF slot, everything lives on LittleFS
+#endif
+#if BOARD_HAS_PMIC
+  #include <Preferences.h> // last power-off time (see poweroff_time_save())
 #endif
 
 // ─── USB persona (S3 only) ────────────────────────────────────────────────────
@@ -267,7 +318,7 @@ struct AppConfig {
 #define GIF_ALARM_PATH    "S:/cruzr_emotions/alarm_animation.gif"
 #define GIF_TIMER_PATH    "S:/cruzr_emotions/timer_animation.gif"
 #define GIF_BIRTHDAY_PATH "S:/cruzr_emotions/happybirthday.gif"
-#define GIF_CHRISTMAS_PATH "S:/cruzr_emotions/christmas.gif"   // all of December; birthdays override
+#define GIF_CHRISTMAS_PATH "S:/cruzr_emotions/christmas.gif"   // 7-26 December; birthdays override
 
 // Same directory as the paths above, without the LVGL drive letter — filesystem
 // calls (SD./FFat./STORAGE->) never take one.
@@ -289,6 +340,14 @@ static lv_obj_t *make_overlay(lv_color_t bg_color);
 static void show_alarm_warning(const char *msg);
 static void lvgl_sd_fs_init(void);
 static void show_carousel(void);
+#if BOARD_HAS_QUICK_SETTINGS
+// Set when a settings screen was opened from the BOOT long-press menu; holding
+// to leave it then returns to that menu instead of to the home clock.
+static bool modal_from_qs = false;   // CLOCK / TIMER / ALARM / WiFi editors
+static bool usb_from_qs   = false;   // USB Options (USB carousel)
+static void qs_menu_open();
+static void qs_menu_open_async(void * /*unused*/) { qs_menu_open(); }
+#endif
 static void save_config(void);
 static void apply_wifi_state(void);
 static void start_ap_mode(void);
@@ -325,6 +384,142 @@ Arduino_GFX    *gfx = BOARD_NEW_LCD_DRIVER(bus);
 // AMOLED-only drivers (PMIC, touch, audio, panel brightness). Must follow `gfx`;
 // an empty file on every other board.
 #include "board_amoled_drivers.h"
+
+// ─── Round UI support ────────────────────────────────────────────────────────
+// RUI(lcd, round): one layout value for the 320x172 LCD boards, another for
+// the 466x466 round AMOLED. Used only in the screens that have a round layout
+// (home, GIFs, analog clock, status, battery, shutdown, WiFi details, alarm
+// warning); on the LCD boards every RUI() is exactly the old literal.
+#if BOARD_ROUND_UI
+  #define RUI(lcd, round) (round)
+#else
+  #define RUI(lcd, round) (lcd)
+#endif
+
+// Design-space mapping for screens converted from the 320x172 layout without
+// redrawing them by hand: a coordinate written for the LCD screen maps to the
+// round panel scaled by 1.35 about the centre. 1.35 keeps everything that sat
+// inside the LCD frame's middle band inside the circle; only the frame's empty
+// far corners (tap zones at most) fall off the glass.
+//   RX/RY   absolute x / y           (lv_obj_set_pos, draw coordinates)
+//   RS      a size or a CENTER-relative offset
+//   RXR/RYB offsets for RIGHT_* / BOTTOM_* aligns
+// All five are the identity on the LCD boards.
+#if BOARD_ROUND_UI
+  #define RS(v)  ((int)(v) * 27 / 20)
+  #define RX(x)  (DISP_H_RES / 2 + RS((x) - UI_H_RES / 2))
+  #define RY(y)  (DISP_V_RES / 2 + RS((y) - UI_V_RES / 2))
+#else
+  #define RS(v)  (v)
+  #define RX(x)  (x)
+  #define RY(y)  (y)
+#endif
+#define RXR(off) (RX(UI_H_RES + (off)) - DISP_H_RES)
+#define RYB(off) (RY(UI_V_RES + (off)) - DISP_V_RES)
+
+// Font steps that go with the 1.35 scale (round fonts are AMOLED-only files).
+#define RF_DIGITS48 RUI(&lv_font_montserrat_48, &montserrat_64)   // digits + ':' only on round
+#define RF_24       RUI(&lv_font_montserrat_24, &montserrat_32_ascii)   // ASCII only on round
+#define RF_16       RUI(&lv_font_montserrat_16, &lv_font_montserrat_24)
+#define RF_14       RUI(&lv_font_montserrat_14, &lv_font_montserrat_24)
+#define RF_HINT     RUI(&lv_font_montserrat_14, &lv_font_montserrat_16)
+#define RF_MONO14   RUI(&dejavu_mono_14, &dejavu_mono_24)
+#define RF_MONOHINT RUI(&dejavu_mono_14, &dejavu_mono_16)
+
+#if BOARD_ROUND_UI
+// ─── Legacy stage ────────────────────────────────────────────────────────────
+// Every screen without a round layout yet is built in absolute 320x172
+// coordinates on whatever ui_parent() returns. On the round board that is
+// redirected (below) to a 320x172 container centred on the panel, so those
+// screens render exactly as on the LCD boards. The container sits on a black
+// full-panel backdrop that is shown only while it has children, which hides
+// the round home behind it and is moved to the front whenever a legacy screen
+// opens. The round screens themselves use lv_screen_active(), the real screen.
+//
+// Taps on the black margin around the stage are forwarded to the topmost
+// legacy screen as CLICKED / LONG_PRESSED, so "tap anywhere to close" and
+// "long-press to go back" still work from anywhere on the glass.
+static lv_obj_t *legacy_backdrop = nullptr;
+static lv_obj_t *legacy_stage    = nullptr;
+
+static void legacy_stage_sync(void * /*unused*/)
+{
+  if (legacy_stage && lv_obj_get_child_count(legacy_stage) == 0)
+    lv_obj_set_hidden(legacy_backdrop, true);
+}
+
+static void legacy_stage_event_cb(lv_event_t *e)
+{
+  switch (lv_event_get_code(e)) {
+    case LV_EVENT_CHILD_CREATED:
+      lv_obj_set_hidden(legacy_backdrop, false);
+      lv_obj_move_foreground(legacy_backdrop);
+      break;
+    case LV_EVENT_CHILD_CHANGED: {
+      // A child moved in or out with lv_obj_set_parent() (the apps container
+      // does, between its round carousel and its legacy games). Sent after
+      // the move, so the count is already right.
+      const bool any = lv_obj_get_child_count(legacy_stage) > 0;
+      lv_obj_set_hidden(legacy_backdrop, !any);
+      if (any) lv_obj_move_foreground(legacy_backdrop);
+      break;
+    }
+    case LV_EVENT_CHILD_DELETED:
+      // The count is only final once the delete has unwound.
+      lv_async_call(legacy_stage_sync, nullptr);
+      break;
+    default: break;
+  }
+}
+
+static void legacy_margin_event_cb(lv_event_t *e)
+{
+  const lv_event_code_t code = lv_event_get_code(e);
+  if (code != LV_EVENT_CLICKED && code != LV_EVENT_LONG_PRESSED) return;
+  if (lv_event_get_target_obj(e) != legacy_backdrop) return;   // a stage child, not the margin
+  const uint32_t n = legacy_stage ? lv_obj_get_child_count(legacy_stage) : 0;
+  if (n) lv_obj_send_event(lv_obj_get_child(legacy_stage, (int32_t)n - 1), code, nullptr);
+}
+
+static lv_obj_t *plain_container(lv_obj_t *parent)
+{
+  lv_obj_t *o = lv_obj_create(parent);
+  lv_obj_set_style_bg_color(o, lv_color_black(), 0);
+  lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
+  lv_obj_set_style_border_width(o, 0, 0);
+  lv_obj_set_style_pad_all(o, 0, 0);
+  lv_obj_set_style_radius(o, 0, 0);
+  lv_obj_set_scrollable(o, false);
+  return o;
+}
+
+static lv_obj_t *legacy_parent()
+{
+  if (!legacy_stage) {
+    legacy_backdrop = plain_container(lv_screen_active());
+    lv_obj_set_size(legacy_backdrop, DISP_H_RES, DISP_V_RES);
+    lv_obj_set_pos(legacy_backdrop, 0, 0);
+    lv_obj_set_hidden(legacy_backdrop, true);
+    lv_obj_add_event_cb(legacy_backdrop, legacy_margin_event_cb, LV_EVENT_ALL, nullptr);
+
+    legacy_stage = plain_container(legacy_backdrop);
+    lv_obj_set_size(legacy_stage, UI_H_RES, UI_V_RES);
+    lv_obj_set_pos(legacy_stage, BOARD_VIEW_X, BOARD_VIEW_Y);
+    lv_obj_add_event_cb(legacy_stage, legacy_stage_event_cb, LV_EVENT_ALL, nullptr);
+  }
+  return legacy_stage;
+}
+
+#endif  // BOARD_ROUND_UI
+
+// Parent for screens laid out in 320x172 coordinates: the active screen on the
+// LCD boards, the centred legacy stage on the round one. (This used to be done
+// by redefining LVGL's ui_parent(), a v8 name LVGL 9 only keeps as an alias.)
+#if BOARD_ROUND_UI
+  #define ui_parent() legacy_parent()
+#else
+  #define ui_parent() lv_screen_active()
+#endif
 
 // ─── LVGL display dimensions ─────────────────────────────────────────────────
 // Set after gfx->begin(); used by the display driver and GIF size checks.
@@ -393,6 +588,7 @@ lv_obj_t   *overlay_cont   = nullptr;
 lv_obj_t   *home_hello_lbl = nullptr;  // "Hello!" splash label
 lv_obj_t   *home_time_lbl  = nullptr;  // HH:mm clock label on home screen
 lv_obj_t   *label_adc_raw  = nullptr;
+lv_obj_t   *label_temps    = nullptr;   // Battery screen: CPU / IMU / PMIC temperatures
 lv_obj_t   *label_voltage  = nullptr;
 lv_timer_t *battery_timer  = nullptr;
 lv_timer_t *clock_timer    = nullptr;
@@ -559,12 +755,20 @@ bool     alarm_ntp_pending = false; // alarm held waiting for NTP sync after wak
 
 lv_obj_t   *label_percent        = nullptr;  // battery % in title bar
 lv_obj_t   *shutdown_popup       = nullptr;  // countdown confirmation card
-lv_obj_t   *shutdown_cntdown_lbl = nullptr;  // "Shutting down in N..." label
+lv_obj_t   *shutdown_cntdown_lbl = nullptr;  // "Deep sleep in N..." label
 lv_timer_t *shutdown_timer       = nullptr;  // 1-second tick
 int         shutdown_count       = 5;
+bool        shutdown_poweroff    = false;    // countdown ends in a real PMIC power-off
+bool        shutdown_hold        = false;    // ...and only while PWR stays held
 lv_obj_t   *wifi_detail_popup    = nullptr;  // long-press popup in status screen
 
 LV_FONT_DECLARE(montserrat_96);
+#if BOARD_ROUND_UI
+LV_FONT_DECLARE(montserrat_136);   // round home clock digits (AMOLED build only)
+LV_FONT_DECLARE(montserrat_64);    // round settings-editor digits
+LV_FONT_DECLARE(dejavu_mono_24);   // round mono text and page dots
+LV_FONT_DECLARE(montserrat_32_ascii);   // round titles
+#endif
 LV_FONT_DECLARE(dejavu_mono_8);
 LV_FONT_DECLARE(dejavu_mono_14);
 LV_FONT_DECLARE(dejavu_mono_16);
@@ -733,7 +937,7 @@ static inline float joy_y() { return joy_enabled ? joy_vy : 0.0f; }
 
 static void joy_stop()
 {
-  if (joy_timer) { lv_timer_del(joy_timer); joy_timer = nullptr; }
+  if (joy_timer) { lv_timer_delete(joy_timer); joy_timer = nullptr; }
   if (joy_enabled) {
 #if BOARD_HAS_USB_HID
     hid_joy_button(false);          // never leave the mouse button held down
@@ -815,7 +1019,7 @@ const char *emotion_current_gif = nullptr; // tracks which GIF is showing
 lv_timer_t *buzzer_timer      = nullptr;  // alarm beep pattern timer
 bool        buzzer_active     = false;
 lv_timer_t *sched_close_timer = nullptr;  // auto-close timer for scheduled GIF
-lv_timer_t *aclock_timer      = nullptr;  // 1-min refresh for analog clock overlay
+lv_timer_t *aclock_timer      = nullptr;  // per-second redraw check for the analog clock overlay
 
 // ─── Carousel / modal settings ────────────────────────────────────────────────
 lv_obj_t   *modal_cont   = nullptr;  // carousel / editor full-screen modal
@@ -951,11 +1155,11 @@ static void overlay_fade_and_close()
   });
   lv_anim_set_values(&a, LV_OPA_COVER, LV_OPA_TRANSP);
   lv_anim_set_duration(&a, 800);
-  lv_anim_set_ready_cb(&a, [](lv_anim_t * /*a*/) {
+  lv_anim_set_completed_cb(&a, [](lv_anim_t * /*a*/) {
     if (overlay_cont) {
-      if (tilt_timer) { lv_timer_del(tilt_timer); tilt_timer = nullptr; }
+      if (tilt_timer) { lv_timer_delete(tilt_timer); tilt_timer = nullptr; }
       label_brightness = nullptr;
-      lv_obj_del(overlay_cont);
+      lv_obj_delete(overlay_cont);
       overlay_cont = nullptr;
       Serial.println("[ANIM] Alarm GIF closed (fade after beeping)");
     }
@@ -966,7 +1170,7 @@ static void overlay_fade_and_close()
 static void buzzer_stop()
 {
   if (!buzzer_active) return;
-  if (buzzer_timer) { lv_timer_del(buzzer_timer); buzzer_timer = nullptr; }
+  if (buzzer_timer) { lv_timer_delete(buzzer_timer); buzzer_timer = nullptr; }
   BOARD_BUZZER_WRITE(0);
   buzzer_active   = false;
   buzzer_step     = 0;
@@ -1005,6 +1209,7 @@ static void buzzer_start(int sequences)
 
 static void buzzer_start_alarm()
 {
+  BOARD_DISPLAY_WAKE();   // PWR-button "display off" must not hide a ringing alarm
   buzzer_fade_after = (cfg.alarm_beep_sequences > 0); // only when finite
   if (is_birthday_today()) {
     buzzer_start_birthday(cfg.alarm_beep_sequences);
@@ -1021,6 +1226,7 @@ static void buzzer_start_alarm()
 // This fades the animation after the alarm is done
 static void buzzer_start_timer()
 {
+  BOARD_DISPLAY_WAKE();
   buzzer_fade_after = (cfg.timer_beep_sequences > 0);
   if (is_birthday_today()) {
     buzzer_start_birthday(cfg.timer_beep_sequences);
@@ -1055,13 +1261,18 @@ static void brightness_label_refresh(int percent)
                         percent, imuReady ? "tilt or swipe" : "swipe to adjust");
 }
 
+// Set while a screen drives the panel brightness itself (the AMOLED
+// flashlight). The level is still recorded — the evening dimming schedule,
+// say — but not applied until the screen hands back with set_brightness().
+static bool brightness_override = false;
+
 void set_brightness(int percent)
 {
   if (percent < 1)   percent = 1;
   if (percent > 100) percent = 100;
   brightnessPercent = percent;
   uint8_t pwm = (255 * percent) / 100;
-  BOARD_SET_BACKLIGHT(pwm);
+  if (!brightness_override) BOARD_SET_BACKLIGHT(pwm);
   Serial.printf("[BL] Brightness %d%% (PWM=%d)\n", percent, pwm);
   // Update label if status screen is open
   brightness_label_refresh(percent);
@@ -1096,9 +1307,14 @@ static bool is_birthday_today()
 
 // ══════════════════════════════════════════════════════════════════════════════
 //  CHRISTMAS SEASON
-//  True for the whole of December (local time) unless [christmas] enabled = false.
+//  True from 7 December to 26 December inclusive (local time), unless
+//  [christmas] enabled = false. From 27 December until 6 December the regular
+//  alarm/timer GIF and beeps are used again.
 //  Birthdays always win over it — every caller checks is_birthday_today() first.
 // ══════════════════════════════════════════════════════════════════════════════
+#define XMAS_FIRST_DAY  7    // 7 December
+#define XMAS_LAST_DAY   26   // 26 December (inclusive)
+
 static bool is_christmas_season()
 {
   if (!cfg.christmas_enabled) return false;   // [christmas] enabled = false
@@ -1106,7 +1322,8 @@ static bool is_christmas_season()
   if (now < 1735689600UL) return false; // RTC not yet valid
   struct tm t;
   localtime_r(&now, &t);
-  return (t.tm_mon == 11);              // tm_mon is 0-based: 11 = December
+  return (t.tm_mon == 11 &&             // tm_mon is 0-based: 11 = December
+          t.tm_mday >= XMAS_FIRST_DAY && t.tm_mday <= XMAS_LAST_DAY);
 }
 
 // Seasonal GIF if it is actually on the storage, otherwise the normal one.
@@ -1120,7 +1337,7 @@ static const char *gif_or_fallback(const char *preferred, const char *fallback)
 }
 
 // Returns the correct alarm/timer GIF path.
-// Priority: birthday  >  Christmas (December)  >  normal animation.
+// Priority: birthday  >  Christmas (7-26 December)  >  normal animation.
 static const char *alarm_gif_path() {
   if (is_birthday_today())    return GIF_BIRTHDAY_PATH;
   if (is_christmas_season())  return gif_or_fallback(GIF_CHRISTMAS_PATH, GIF_ALARM_PATH);
@@ -1234,9 +1451,9 @@ R"INI(
 dates = 01-01-1970,06-08-2017
 
 [christmas]
-# true = in December the alarm and timer show christmas.gif and play random
-# Christmas tunes (birthdays still take priority). false = never, for
-# households that do not celebrate Christmas.
+# true = from 7 to 26 December the alarm and timer show christmas.gif and play
+# Christmas tunes, starting with Jingle Bells (birthdays still take priority).
+# false = never, for households that do not celebrate Christmas.
 enabled = true
 
 [tennis]
@@ -1318,6 +1535,23 @@ turn_tilt_percent = 25
 fast_turn_tilt_percent = 50
 fire_tilt_percent = 20
 invert_turn = false
+
+[math]
+# "Math. Right?" -- is the sum on screen right or wrong? Swipe (or tilt, or push
+# the joystick) right if it is right, left if it is wrong. seconds is the time
+# allowed for each exercise; one mistake or one timeout ends the game.
+# Easy: + and - with results below easy_max. Hard: + and - with results below
+# hard_add_max, plus x and / from the times tables up to table_max (2-12).
+# tilt_percent = sideways tilt (percent of 1 g) that answers; set invert_tilt =
+# true if right and left feel swapped on your unit.
+high_score = 0
+hard_high_score = 0
+seconds = 30
+easy_max = 20
+hard_add_max = 20
+table_max = 10
+tilt_percent = 35
+invert_tilt = false
 
 [tonequest]
 high_score = 0
@@ -1544,7 +1778,7 @@ static void provision_internal_flash()
   // ── Progress screen ───────────────────────────────────────────────────────
   // Built by hand rather than via make_overlay(): that attaches a tap-to-close
   // handler and is meant for the interactive UI, which does not exist yet.
-  lv_obj_t *scr = lv_obj_create(lv_scr_act());
+  lv_obj_t *scr = lv_obj_create(ui_parent());
   lv_obj_set_size(scr, LV_PCT(100), LV_PCT(100));
   lv_obj_set_style_bg_color(scr, lv_color_make(10, 14, 26), 0);
   lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
@@ -1561,7 +1795,7 @@ static void provision_internal_flash()
   lv_label_set_text(what, "");
   lv_obj_set_style_text_color(what, lv_color_make(150, 160, 200), 0);
   lv_obj_set_width(what, screenWidth - 20);
-  lv_label_set_long_mode(what, LV_LABEL_LONG_DOT);
+  lv_label_set_long_mode(what, LV_LABEL_LONG_MODE_DOTS);
   lv_obj_set_style_text_align(what, LV_TEXT_ALIGN_CENTER, 0);
   lv_obj_align(what, LV_ALIGN_CENTER, 0, 0);
 
@@ -1601,7 +1835,7 @@ static void provision_internal_flash()
     else                                                       failn++;
   }
 
-  lv_obj_del(scr);
+  lv_obj_delete(scr);
   lv_timer_handler();
 
   Serial.printf("[PROV] done — %d copied, %d failed. Flash now %u KB free.\n",
@@ -1780,10 +2014,14 @@ static void load_config()
     // ── [timer] ─────────────────────────────────────────────────────────────
     else if (strcmp(section,"timer")==0) {
       if (strcmp(key,"duration")==0) {
-        int h=0,m=0;
-        if (sscanf(val,"%d:%d",&h,&m)==2) {
+        // HH:MM, or HH:MM:SS since v4.0.0 (written only when seconds are set,
+        // so older firmware reading the file still finds HH:MM)
+        int h=0,m=0,sec=0;
+        const int n = sscanf(val,"%d:%d:%d",&h,&m,&sec);
+        if (n>=2) {
           cfg.timer_hours=h; cfg.timer_minutes=m;
-          Serial.printf("[CFG]   timer.duration      = %02d:%02d\n",h,m);
+          cfg.timer_seconds=(n==3 && sec>=0 && sec<60) ? sec : 0;
+          Serial.printf("[CFG]   timer.duration      = %02d:%02d:%02d\n",h,m,cfg.timer_seconds);
         }
       }
       else if (strcmp(key,"beep_sequences")==0) {
@@ -1813,6 +2051,32 @@ static void load_config()
         cfg.menu_sounds = (strcmp(val,"true")==0||strcmp(val,"1")==0);
         Serial.printf("[CFG]   menu.sounds    = %s\n", cfg.menu_sounds?"true":"false");
       }
+    }
+
+#if BOARD_HAS_VOLUME_CONTROL
+    // ── [audio] — speaker volume (boards with a codec) ─────────────────────
+    else if (strcmp(section, "audio") == 0) {
+      if (strcmp(key, "volume") == 0) {
+        cfg.audio_volume = max(0, min(100, atoi(val)));
+        Serial.printf("[CFG]   audio.volume   = %d\n", cfg.audio_volume);
+      }
+    }
+#endif
+
+    // ── [shortcuts] — button shortcuts (AMOLED) ─────────────────────────────
+    else if (strcmp(section, "shortcuts") == 0) {
+      if      (strcmp(key, "pwr2_dark") == 0) cfg.sc_pwr2_dark = sc_from_key(val);
+      else if (strcmp(key, "pwr3_dark") == 0) cfg.sc_pwr3_dark = sc_from_key(val);
+      else if (strcmp(key, "pwr2_on")   == 0) cfg.sc_pwr2_on   = sc_from_key(val);
+      else if (strcmp(key, "pwr3_on")   == 0) cfg.sc_pwr3_on   = sc_from_key(val);
+      else if (strcmp(key, "boot2")     == 0) cfg.sc_boot2     = sc_from_key(val);
+      else if (strcmp(key, "boot3")     == 0) cfg.sc_boot3     = sc_from_key(val);
+      else if (strcmp(key, "boot_pwr")  == 0) cfg.sc_combo     = sc_from_key(val);
+      else if (strcmp(key, "macro_script") == 0) {
+        strncpy(cfg.sc_macro, val, sizeof(cfg.sc_macro) - 1);
+        cfg.sc_macro[sizeof(cfg.sc_macro) - 1] = '\0';
+      }
+      Serial.printf("[CFG]   shortcuts.%s = %s\n", key, val);
     }
 
 #if BOARD_HAS_USB_HID
@@ -2122,6 +2386,45 @@ static void load_config()
       }
     }
 
+    // ── [math] — "Math. Right?" ──────────────────────────────────────────────
+    else if (strcmp(section, "math") == 0) {
+      if (strcmp(key, "high_score") == 0) {
+        cfg.mr_high_score = max(0, atoi(val));
+        Serial.printf("[CFG]   math.high_score           = %d\n", cfg.mr_high_score);
+      }
+      else if (strcmp(key, "hard_high_score") == 0) {
+        cfg.mr_hard_high_score = max(0, atoi(val));
+        Serial.printf("[CFG]   math.hard_high_score      = %d\n", cfg.mr_hard_high_score);
+      }
+      else if (strcmp(key, "seconds") == 0) {
+        cfg.mr_seconds = max(3, min(120, atoi(val)));
+        Serial.printf("[CFG]   math.seconds              = %d\n", cfg.mr_seconds);
+      }
+      else if (strcmp(key, "easy_max") == 0) {
+        cfg.mr_easy_max = max(5, min(100, atoi(val)));
+        Serial.printf("[CFG]   math.easy_max             = %d\n", cfg.mr_easy_max);
+      }
+      else if (strcmp(key, "hard_add_max") == 0) {
+        cfg.mr_hard_add_max = max(5, min(100, atoi(val)));
+        Serial.printf("[CFG]   math.hard_add_max         = %d\n", cfg.mr_hard_add_max);
+      }
+      else if (strcmp(key, "table_max") == 0) {
+        // 12 is the widest table whose sums still fit the 48 px font on one line
+        cfg.mr_table_max = max(2, min(12, atoi(val)));
+        Serial.printf("[CFG]   math.table_max            = %d\n", cfg.mr_table_max);
+      }
+      else if (strcmp(key, "tilt_percent") == 0) {
+        // Below 15 a hand that is merely unsteady answers; above 90 is a
+        // device held on its side.
+        cfg.mr_tilt_percent = max(15, min(90, atoi(val)));
+        Serial.printf("[CFG]   math.tilt_percent         = %d\n", cfg.mr_tilt_percent);
+      }
+      else if (strcmp(key, "invert_tilt") == 0) {
+        cfg.mr_invert_tilt = (strcmp(val,"true")==0 || strcmp(val,"1")==0);
+        Serial.printf("[CFG]   math.invert_tilt          = %s\n", cfg.mr_invert_tilt?"true":"false");
+      }
+    }
+
     // ── [christmas] ──────────────────────────────────────────────────────────
     // enabled = true | false   (default true)
     else if (strcmp(section, "christmas") == 0) {
@@ -2159,6 +2462,13 @@ static void load_config()
 
   f.close();
   Serial.printf("[CFG] Done. (%d lines read)\n", lineNum);
+#if BOARD_HAS_VOLUME_CONTROL
+  BOARD_VOLUME_SET(cfg.audio_volume);   // the codec is up by now (setup step 3)
+#endif
+#if BOARD_HAS_QUICK_SETTINGS
+  // BOOT only counts double/triple clicks (and delays home) when one is used
+  BOARD_BOOT_MULTI_ENABLE(cfg.sc_boot2 != SC_NONE || cfg.sc_boot3 != SC_NONE);
+#endif
 }
 
 static void restore_time_from_log() {
@@ -2299,11 +2609,14 @@ static void save_config()
           strncmp(trimmed,"[menu]",        6)==0 ||
           strncmp(trimmed,"[christmas]",  11)==0 ||
           strncmp(trimmed,"[usb]",         5)==0 ||
+          (BOARD_HAS_VOLUME_CONTROL && strncmp(trimmed,"[audio]",7)==0) ||
+          (BOARD_HAS_QUICK_SETTINGS && strncmp(trimmed,"[shortcuts]",11)==0) ||
           strncmp(trimmed,"[joystick]",   10)==0 ||
           strncmp(trimmed,"[tennis]",      8)==0 ||
           strncmp(trimmed,"[letter_rain]",13)==0 ||
           strncmp(trimmed,"[snake]",       7)==0 ||
           strncmp(trimmed,"[fighterjet]", 12)==0 ||
+          strncmp(trimmed,"[math]",        6)==0 ||
           strncmp(trimmed,"[tonequest]",  11)==0) { inManaged=true;  continue; }
       if (*trimmed == '[')                    { inManaged=false; }
       if (inManaged)                            continue;
@@ -2345,7 +2658,10 @@ static void save_config()
   fw.printf("beep_sequences = %d\n", cfg.alarm_beep_sequences);
 
   fw.print("\n[timer]\n");
-  fw.printf("duration = %02d:%02d\n",  cfg.timer_hours, cfg.timer_minutes);
+  if (cfg.timer_seconds)
+    fw.printf("duration = %02d:%02d:%02d\n", cfg.timer_hours, cfg.timer_minutes, cfg.timer_seconds);
+  else
+    fw.printf("duration = %02d:%02d\n",  cfg.timer_hours, cfg.timer_minutes);
   fw.printf("beep_sequences = %d\n",   cfg.timer_beep_sequences);
 
   fw.print("\n[menu]\n");
@@ -2353,6 +2669,25 @@ static void save_config()
 
   fw.print("\n[christmas]\n");
   fw.printf("enabled = %s\n", cfg.christmas_enabled ? "true" : "false");
+
+#if BOARD_HAS_VOLUME_CONTROL
+  fw.print("\n[audio]\n");
+  fw.printf("volume = %d\n", cfg.audio_volume);
+#endif
+
+#if BOARD_HAS_QUICK_SETTINGS
+  // Button shortcuts. Actions: none glance analog battery timer stopwatch alarm mute
+  // wifi sleep flashlight metronome tuner volume dice coin bingo smile macro
+  fw.print("\n[shortcuts]\n");
+  fw.printf("pwr2_dark = %s\n", SC_KEYS[cfg.sc_pwr2_dark]);
+  fw.printf("pwr3_dark = %s\n", SC_KEYS[cfg.sc_pwr3_dark]);
+  fw.printf("pwr2_on = %s\n",   SC_KEYS[cfg.sc_pwr2_on]);
+  fw.printf("pwr3_on = %s\n",   SC_KEYS[cfg.sc_pwr3_on]);
+  fw.printf("boot2 = %s\n",     SC_KEYS[cfg.sc_boot2]);
+  fw.printf("boot3 = %s\n",     SC_KEYS[cfg.sc_boot3]);
+  fw.printf("boot_pwr = %s\n",  SC_KEYS[cfg.sc_combo]);
+  fw.printf("macro_script = %s\n", cfg.sc_macro);
+#endif
 
 #if BOARD_HAS_USB_HID
   fw.print("\n[usb]\n");
@@ -2432,6 +2767,17 @@ static void save_config()
   fw.printf("fire_tilt_percent = %d\n",    cfg.fj_fire_tilt_percent);
   fw.printf("invert_turn = %s\n",          cfg.fj_invert_turn ? "true" : "false");
 
+  // Ahead of [tonequest]: the tail check below verifies the last line written.
+  fw.print("\n[math]\n");
+  fw.printf("high_score = %d\n",           cfg.mr_high_score);
+  fw.printf("hard_high_score = %d\n",      cfg.mr_hard_high_score);
+  fw.printf("seconds = %d\n",              cfg.mr_seconds);
+  fw.printf("easy_max = %d\n",             cfg.mr_easy_max);
+  fw.printf("hard_add_max = %d\n",         cfg.mr_hard_add_max);
+  fw.printf("table_max = %d\n",            cfg.mr_table_max);
+  fw.printf("tilt_percent = %d\n",         cfg.mr_tilt_percent);
+  fw.printf("invert_tilt = %s\n",          cfg.mr_invert_tilt ? "true" : "false");
+
   fw.print("\n[tonequest]\n");
   fw.printf("high_score = %d\n",           cfg.tq_high_score);
   fw.printf("start_moves = %d\n",          cfg.tq_start_moves);
@@ -2479,7 +2825,7 @@ static void save_config()
   }
 
   Serial.printf("[CFG] Saved to %s (wifi/alarm/timer/menu/tennis/letter_rain/"
-                "snake/fighterjet/tonequest).\n", storage_label());
+                "snake/fighterjet/math/tonequest).\n", storage_label());
   
   // Save the current timestamp to the log file as well
   log_last_seen();
@@ -2685,6 +3031,54 @@ static void seed_tonequest_config()
   fa.printf("tilt_percent = %d\n",         cfg.tq_tilt_percent);
   fa.close();
   Serial.println("[CFG] [tonequest] section seeded into config.ini.");
+}
+
+// ── Ensure [math] section exists in config.ini ────────────────────────────────
+// Called once at boot after load_config(). Same contract as the other seeders:
+// a config.ini written before "Math. Right?" shipped gets the block appended
+// with the current (default) values, so the web editor shows every setting.
+static void seed_math_config()
+{
+  if (!storageAvailable || !STORAGE) return;
+
+  File fr = STORAGE->open("/config.ini", FILE_READ);
+  if (!fr) return;  // no file at all — save_config() will create it later
+  bool found = false;
+  char line[64];
+  while (fr.available() && !found) {
+    int len = 0;
+    while (fr.available() && len < (int)sizeof(line) - 1) {
+      char ch = fr.read();
+      if (ch == '\n') break;
+      if (ch == '\r') continue;  // strip CR
+      line[len++] = ch;
+    }
+    line[len] = '\0';
+    char *p = line;
+    while (*p == ' ' || *p == '\t') p++;
+    if (strncmp(p, "[math]", 6) == 0) { found = true; }
+  }
+  fr.close();
+
+  if (found) {
+    Serial.println("[CFG] [math] section already present.");
+    return;
+  }
+
+  File fa = STORAGE->open("/config.ini", FILE_APPEND);
+  if (!fa) { Serial.println("[CFG] seed_math_config: cannot open for append"); return; }
+  fa.println();
+  fa.println("[math]");
+  fa.printf("high_score = %d\n",           cfg.mr_high_score);
+  fa.printf("hard_high_score = %d\n",      cfg.mr_hard_high_score);
+  fa.printf("seconds = %d\n",              cfg.mr_seconds);
+  fa.printf("easy_max = %d\n",             cfg.mr_easy_max);
+  fa.printf("hard_add_max = %d\n",         cfg.mr_hard_add_max);
+  fa.printf("table_max = %d\n",            cfg.mr_table_max);
+  fa.printf("tilt_percent = %d\n",         cfg.mr_tilt_percent);
+  fa.printf("invert_tilt = %s\n",          cfg.mr_invert_tilt ? "true" : "false");
+  fa.close();
+  Serial.println("[CFG] [math] section seeded into config.ini.");
 }
 
 // ── Ensure [fighterjet] section exists in config.ini ──────────────────────────
@@ -2910,6 +3304,36 @@ static void wifi_event_cb(WiFiEvent_t event, WiFiEventInfo_t info)
 {
   if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED)
     wifi_last_reason = info.wifi_sta_disconnected.reason;
+}
+
+// Hotspot diagnostics, Serial only (same event task, same no-LVGL rule).
+// A client that joins but never gets an address shows up here as
+// "client joined" with no "lease" line after it — which separates a DHCP
+// problem on the clock from a phone that never associated at all.
+static void wifi_ap_diag_cb(WiFiEvent_t event, WiFiEventInfo_t info)
+{
+  switch (event) {
+    case ARDUINO_EVENT_WIFI_AP_STACONNECTED: {
+      const uint8_t *m = info.wifi_ap_staconnected.mac;
+      Serial.printf("[WiFi/AP] client joined   %02X:%02X:%02X:%02X:%02X:%02X  aid=%d\n",
+                    m[0], m[1], m[2], m[3], m[4], m[5], info.wifi_ap_staconnected.aid);
+      break;
+    }
+    case ARDUINO_EVENT_WIFI_AP_STAIPASSIGNED: {
+      const uint8_t *m = info.wifi_ap_staipassigned.mac;
+      Serial.printf("[WiFi/AP] DHCP lease      %02X:%02X:%02X:%02X:%02X:%02X  -> " IPSTR "\n",
+                    m[0], m[1], m[2], m[3], m[4], m[5],
+                    IP2STR(&info.wifi_ap_staipassigned.ip));
+      break;
+    }
+    case ARDUINO_EVENT_WIFI_AP_STADISCONNECTED: {
+      const uint8_t *m = info.wifi_ap_stadisconnected.mac;
+      Serial.printf("[WiFi/AP] client left     %02X:%02X:%02X:%02X:%02X:%02X  reason=%d\n",
+                    m[0], m[1], m[2], m[3], m[4], m[5], info.wifi_ap_stadisconnected.reason);
+      break;
+    }
+    default: break;
+  }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -3171,6 +3595,15 @@ static void start_ap_mode()
   wifiConnected = false;
   Serial.printf("[WiFi] AP started. SSID=%s  IP=%s  (open — PIN guards web writes)\n",
                 ap_ssid, WiFi.softAPIP().toString().c_str());
+  {
+    wifi_power_t txp = WiFi.getTxPower();
+    esp_netif_dhcp_status_t dh = ESP_NETIF_DHCP_INIT;
+    esp_netif_t *ap_if = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+    if (ap_if) esp_netif_dhcps_get_status(ap_if, &dh);
+    Serial.printf("[WiFi] AP channel=%d  tx=%.1f dBm  DHCP server=%s\n",
+                  WiFi.channel(), (int)txp / 4.0f,
+                  dh == ESP_NETIF_DHCP_STARTED ? "running" : "NOT running");
+  }
   start_web_server();
   wifi_timer_sync_to_mode();
 }
@@ -4232,7 +4665,7 @@ static void stop_web_server()
 static void wifi_status_longpress_cb(lv_event_t *e)
 {
   if (lv_event_get_code(e) != LV_EVENT_LONG_PRESSED) return;
-  lv_indev_wait_release(lv_indev_get_act());
+  lv_indev_wait_release(lv_indev_active());
   show_wifi_detail_popup();
 }
 
@@ -4241,7 +4674,7 @@ static void show_wifi_detail_popup()
   if (wifi_detail_popup || !overlay_cont) return;
 
   wifi_detail_popup = lv_obj_create(overlay_cont);
-  lv_obj_set_size(wifi_detail_popup, 272, 116);   // taller to fit 4 rows
+  lv_obj_set_size(wifi_detail_popup, RUI(272, 390), RUI(116, 210));   // taller to fit 4 rows
   lv_obj_align(wifi_detail_popup, LV_ALIGN_CENTER, 0, 0);
   lv_obj_set_style_bg_color(wifi_detail_popup, lv_color_make(10, 18, 42), 0);
   lv_obj_set_style_bg_opa(wifi_detail_popup, LV_OPA_COVER, 0);
@@ -4253,7 +4686,7 @@ static void show_wifi_detail_popup()
   // Tap closes only the popup, not the whole status screen
   lv_obj_add_event_cb(wifi_detail_popup, [](lv_event_t *ev) {
     if (lv_event_get_code(ev) != LV_EVENT_CLICKED) return;
-    if (wifi_detail_popup) { lv_obj_del(wifi_detail_popup); wifi_detail_popup = nullptr; }
+    if (wifi_detail_popup) { lv_obj_delete(wifi_detail_popup); wifi_detail_popup = nullptr; }
   }, LV_EVENT_CLICKED, nullptr);
 
   // The web UI only exists while a listener is running, so in OFF / retry /
@@ -4280,8 +4713,8 @@ static void show_wifi_detail_popup()
     lv_label_set_text(l1, LV_SYMBOL_WIFI "  Connecting...");
     lv_obj_set_style_text_color(l1, lv_color_make(220, 160, 50), 0);
   }
-  lv_obj_set_style_text_font(l1, &lv_font_montserrat_14, 0);
-  lv_obj_align(l1, LV_ALIGN_TOP_MID, 0, 8);
+  lv_obj_set_style_text_font(l1, RUI(&lv_font_montserrat_14, &lv_font_montserrat_24), 0);
+  lv_obj_align(l1, LV_ALIGN_TOP_MID, 0, RUI(8, 16));
 
   // Row 2: IP address, or what the radio is doing instead
   lv_obj_t *l2 = lv_label_create(wifi_detail_popup);
@@ -4301,7 +4734,7 @@ static void show_wifi_detail_popup()
   else
     lv_label_set_text(l2, "IP  —");
   lv_obj_set_style_text_color(l2, lv_color_make(180, 180, 200), 0);
-  lv_obj_align(l2, LV_ALIGN_TOP_MID, 0, 30);
+  lv_obj_align(l2, LV_ALIGN_TOP_MID, 0, RUI(30, 56));
 
   // Row 3: PIN — only meaningful while the web UI is actually up
   lv_obj_t *l3 = lv_label_create(wifi_detail_popup);
@@ -4312,8 +4745,8 @@ static void show_wifi_detail_popup()
     lv_label_set_text_fmt(l3, "Mode: %s", wifi_cfg_mode_label());
     lv_obj_set_style_text_color(l3, lv_color_make(140, 140, 170), 0);
   }
-  lv_obj_set_style_text_font(l3, &lv_font_montserrat_14, 0);
-  lv_obj_align(l3, LV_ALIGN_TOP_MID, 0, 52);
+  lv_obj_set_style_text_font(l3, RUI(&lv_font_montserrat_14, &lv_font_montserrat_24), 0);
+  lv_obj_align(l3, LV_ALIGN_TOP_MID, 0, RUI(52, 96));
 
   // Row 4: URL
   lv_obj_t *l4 = lv_label_create(wifi_detail_popup);
@@ -4323,14 +4756,14 @@ static void show_wifi_detail_popup()
     lv_label_set_text(l4, (wifiMode == WM_STA) ? mdns_url()
                                                : "http://192.168.4.1");
   lv_obj_set_style_text_color(l4, lv_color_make(100, 200, 255), 0);
-  lv_obj_align(l4, LV_ALIGN_TOP_MID, 0, 74);
+  lv_obj_align(l4, LV_ALIGN_TOP_MID, 0, RUI(74, 136));
 
   // Dismiss hint
   lv_obj_t *hint = lv_label_create(wifi_detail_popup);
   lv_label_set_text(hint, "tap to close");
   lv_obj_set_style_text_font(hint, &lv_font_montserrat_14, 0);
   lv_obj_set_style_text_color(hint, lv_color_make(80, 80, 120), 0);
-  lv_obj_align(hint, LV_ALIGN_BOTTOM_RIGHT, -8, -4);
+  lv_obj_align(hint, RUI(LV_ALIGN_BOTTOM_RIGHT, LV_ALIGN_BOTTOM_MID), RUI(-8, 0), RUI(-4, -8));
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -4400,20 +4833,24 @@ static void apply_wifi_state()
 }
 
 // ── Countdown timer ───────────────────────────────────────────────────────────
+static void countdown_label_refresh()
+{
+  if (!home_timer_lbl) return;
+  int h=countdown_sec/3600, m=(countdown_sec%3600)/60, s=countdown_sec%60;
+  if (h > 0)
+    lv_label_set_text_fmt(home_timer_lbl, LV_SYMBOL_STOP " %d:%02d:%02d",h,m,s);
+  else
+    lv_label_set_text_fmt(home_timer_lbl, LV_SYMBOL_STOP " %02d:%02d",m,s);
+}
+
 static void countdown_tick_cb(lv_timer_t * /*t*/)
 {
   if (!timer_running || countdown_sec <= 0) return;
   countdown_sec--;
-  if (home_timer_lbl) {
-    int h=countdown_sec/3600, m=(countdown_sec%3600)/60, s=countdown_sec%60;
-    if (h > 0)
-      lv_label_set_text_fmt(home_timer_lbl, LV_SYMBOL_STOP " %d:%02d:%02d",h,m,s);
-    else
-      lv_label_set_text_fmt(home_timer_lbl, LV_SYMBOL_STOP " %02d:%02d",m,s);
-  }
+  countdown_label_refresh();
   if (countdown_sec == 0) {
     timer_running = false;
-    if (countdown_timer) { lv_timer_del(countdown_timer); countdown_timer=nullptr; }
+    if (countdown_timer) { lv_timer_delete(countdown_timer); countdown_timer=nullptr; }
     Serial.println("[TIMER] Done.");
     // Hide the 00:00 label immediately — GIF animation takes over
     if (home_timer_lbl) lv_obj_set_hidden(home_timer_lbl, true);
@@ -4425,23 +4862,22 @@ static void countdown_tick_cb(lv_timer_t * /*t*/)
 
 static void timer_start_countdown()
 {
-  countdown_sec = cfg.timer_hours*3600 + cfg.timer_minutes*60;
+  countdown_sec = cfg.timer_hours*3600 + cfg.timer_minutes*60 + cfg.timer_seconds;
   if (countdown_sec <= 0) return;
-  if (countdown_timer) { lv_timer_del(countdown_timer); countdown_timer=nullptr; }
+  if (countdown_timer) { lv_timer_delete(countdown_timer); countdown_timer=nullptr; }
   timer_running   = true;
   countdown_timer = lv_timer_create(countdown_tick_cb, 1000, nullptr);
-  Serial.printf("[TIMER] Started %02d:%02d (%ds)\n",
-                cfg.timer_hours, cfg.timer_minutes, countdown_sec);
-  if (home_timer_lbl) {
-    int m=countdown_sec/60, s=countdown_sec%60;
-    lv_label_set_text_fmt(home_timer_lbl, LV_SYMBOL_STOP " %02d:%02d",m,s);
-    lv_obj_set_hidden(home_timer_lbl, false);
-  }
+  Serial.printf("[TIMER] Started %02d:%02d:%02d (%ds)\n",
+                cfg.timer_hours, cfg.timer_minutes, cfg.timer_seconds, countdown_sec);
+  // Same format as every later tick (an hour or more used to show as "90:00"
+  // for the first second)
+  countdown_label_refresh();
+  if (home_timer_lbl) lv_obj_set_hidden(home_timer_lbl, false);
 }
 
 static void timer_stop()
 {
-  if (countdown_timer) { lv_timer_del(countdown_timer); countdown_timer=nullptr; }
+  if (countdown_timer) { lv_timer_delete(countdown_timer); countdown_timer=nullptr; }
   timer_running = false;
   if (home_timer_lbl) lv_obj_set_hidden(home_timer_lbl, true);
 }
@@ -4526,19 +4962,15 @@ void my_disp_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 {
   uint32_t w = area->x2 - area->x1 + 1;
   uint32_t h = area->y2 - area->y1 + 1;
-  // px_map is raw pixel bytes; cast to uint16_t* for RGB565.
-  // BOARD_VIEW_X/Y place the 320x172 frame on the panel: 0/0 on the LCD boards,
-  // the centre of the 466x466 round panel on the AMOLED (see board_config.h).
-  gfx->draw16bitRGBBitmap(area->x1 + BOARD_VIEW_X, area->y1 + BOARD_VIEW_Y,
-                          (uint16_t *)px_map, w, h);
-  lv_display_flush_ready(disp);  // v9: lv_display_flush_ready (not lv_disp_flush_ready)
+  // px_map is raw pixel bytes; cast to uint16_t* for RGB565
+  gfx->draw16bitRGBBitmap(area->x1, area->y1, (uint16_t *)px_map, w, h);
+  lv_display_flush_ready(disp);  // v9: lv_display_flush_ready (not lv_display_flush_ready)
 }
 
 #if BOARD_PANEL_NEEDS_EVEN_AREAS
 // CO5300: a partial update must start on an even column/row and span an even
 // number of them. LVGL v9 hands every invalidated area to this event before it
-// renders, so widening it here costs at most one extra pixel per edge. With the
-// viewport offsets also even, the rule then holds in panel coordinates too.
+// renders, so widening it here costs at most one extra pixel per edge.
 static void panel_even_area_cb(lv_event_t *e)
 {
   lv_area_t *a = (lv_area_t *)lv_event_get_param(e);
@@ -4605,10 +5037,12 @@ static int battery_read_percent()
 // ── Shutdown ──────────────────────────────────────────────────────────────────
 static void shutdown_cancel()
 {
-  if (shutdown_timer) { lv_timer_del(shutdown_timer); shutdown_timer = nullptr; }
-  if (shutdown_popup) { lv_obj_del(shutdown_popup); shutdown_popup = nullptr; }
+  if (shutdown_timer) { lv_timer_delete(shutdown_timer); shutdown_timer = nullptr; }
+  if (shutdown_popup) { lv_obj_delete(shutdown_popup); shutdown_popup = nullptr; }
   shutdown_cntdown_lbl = nullptr;
   shutdown_count = 5;
+  shutdown_poweroff = false;
+  shutdown_hold = false;
 }
 
 static void shutdown_cancel_cb(lv_event_t *e)
@@ -4662,26 +5096,101 @@ static void shutdown_execute()
   esp_deep_sleep_start();
 }
 
+#if BOARD_HAS_PMIC
+// ── Real power-off (boards with a PMIC) ──────────────────────────────────────
+// No separate clock chip survives a real power-off, so the ESP32 comes back
+// with no idea of the time. One NVS key holds the moment it went off — written
+// once per power-off, so it costs no meaningful flash wear (unlike the
+// unbounded card log, which stays card-only). On the next cold boot, if NTP has
+// not set the clock yet, it restarts from there: behind by however long the
+// board was off, but a real date, and NTP corrects it as soon as it can.
+static void poweroff_time_save()
+{
+  time_t now = time(nullptr);
+  if (now < 1735689600UL) return;             // never synced: nothing worth keeping
+  Preferences p;
+  p.begin("clock", false);
+  p.putULong64("off_at", (uint64_t)now);
+  p.end();
+}
+
+static void poweroff_time_restore()
+{
+  if (time(nullptr) >= 1735689600UL) return;  // already has a time
+  Preferences p;
+  p.begin("clock", true);
+  const uint64_t t = p.getULong64("off_at", 0);
+  p.end();
+  if (!t) return;
+  struct timeval tv = { .tv_sec = (time_t)t, .tv_usec = 0 };
+  settimeofday(&tv, nullptr);
+  struct tm lt; localtime_r(&tv.tv_sec, &lt);
+  Serial.printf("[RTC] Restored time from last power-off: %04d-%02d-%02d %02d:%02d "
+                "(behind by the time it was off; NTP corrects it)\n",
+                lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday, lt.tm_hour, lt.tm_min);
+}
+
+static void poweroff_execute()
+{
+  Serial.println("[PWR] Power off (PMIC) — press PWR to turn it back on.");
+  log_last_seen();
+  poweroff_time_save();
+  Serial.flush();
+  BOARD_DISPLAY_SLEEP();
+  delay(100);
+  BOARD_PMIC_POWER_OFF();
+  delay(500);                                  // power is gone well before this
+  Serial.println("[PWR] PMIC did not cut power — deep sleep instead.");
+  shutdown_execute();
+}
+#endif
+
+static void shutdown_label_refresh()
+{
+  if (!shutdown_cntdown_lbl) return;
+#if BOARD_HAS_PMIC
+  if (shutdown_poweroff) {
+    // An alarm cannot ring from a real power-off — say so while there is
+    // still time to cancel.
+    const char *head = shutdown_hold ? "Keep holding to power off\n%d"
+                                     : "Power off in %d...";
+    char fmt[80];
+    snprintf(fmt, sizeof(fmt), "%s%s", head,
+             cfg.alarm_enabled ? "\n#ffb43c alarm won't ring#" : "");
+    lv_label_set_text_fmt(shutdown_cntdown_lbl, fmt, shutdown_count);
+    return;
+  }
+#endif
+  lv_label_set_text_fmt(shutdown_cntdown_lbl, "Deep sleep in %d...", shutdown_count);
+}
+
 static void shutdown_tick_cb(lv_timer_t * /*t*/)
 {
   shutdown_count--;
-  if (shutdown_cntdown_lbl)
-    lv_label_set_text_fmt(shutdown_cntdown_lbl,
-                          "Shutting down in %d...", shutdown_count);
+  shutdown_label_refresh();
   if (shutdown_count <= 0) {
+#if BOARD_HAS_PMIC
+    const bool off = shutdown_poweroff;
     shutdown_cancel();
+    if (off) { poweroff_execute(); return; }
+#else
+    shutdown_cancel();
+#endif
     shutdown_execute();
   }
 }
 
+// Deep-sleep countdown (battery screen hold, every board). The PMIC boards'
+// real power-off reuses the same card through show_poweroff_popup().
 static void show_shutdown_popup()
 {
   if (shutdown_popup) return;
   shutdown_count = 5;
+  shutdown_poweroff = false;
 
   // Semi-transparent confirmation card centred over the battery screen
   shutdown_popup = lv_obj_create(overlay_cont);
-  lv_obj_set_size(shutdown_popup, 240, 90);
+  lv_obj_set_size(shutdown_popup, RUI(240, 340), RUI(90, 150));
   lv_obj_align(shutdown_popup, LV_ALIGN_CENTER, 0, 0);
   lv_obj_set_style_bg_color(shutdown_popup, lv_color_make(20, 20, 40), 0);
   lv_obj_set_style_bg_opa(shutdown_popup, LV_OPA_COVER, 0);
@@ -4692,37 +5201,112 @@ static void show_shutdown_popup()
   lv_obj_set_scrollable(shutdown_popup, false);
 
   shutdown_cntdown_lbl = lv_label_create(shutdown_popup);
-  lv_label_set_text_fmt(shutdown_cntdown_lbl,
-                        "Shutting down in %d...", shutdown_count);
-  lv_obj_set_style_text_font(shutdown_cntdown_lbl, &lv_font_montserrat_14, 0);
+  lv_label_set_recolor(shutdown_cntdown_lbl, true);
+  lv_obj_set_style_text_align(shutdown_cntdown_lbl, LV_TEXT_ALIGN_CENTER, 0);
+  shutdown_label_refresh();
+  lv_obj_set_style_text_font(shutdown_cntdown_lbl, RUI(&lv_font_montserrat_14, &lv_font_montserrat_24), 0);
   lv_obj_set_style_text_color(shutdown_cntdown_lbl, lv_color_make(220, 220, 255), 0);
-  lv_obj_align(shutdown_cntdown_lbl, LV_ALIGN_CENTER, 0, -18);
+  lv_obj_align(shutdown_cntdown_lbl, LV_ALIGN_CENTER, 0, RUI(-18, -32));
 
-  lv_obj_t *btn = lv_btn_create(shutdown_popup);
-  lv_obj_set_size(btn, 90, 28);
-  lv_obj_align(btn, LV_ALIGN_CENTER, 0, 22);
+  lv_obj_t *btn = lv_button_create(shutdown_popup);
+  lv_obj_set_size(btn, RUI(90, 150), RUI(28, 48));
+  lv_obj_align(btn, LV_ALIGN_CENTER, 0, RUI(22, 36));
   lv_obj_set_style_bg_color(btn, lv_color_make(180, 60, 60), 0);
   lv_obj_set_style_radius(btn, 6, 0);
   lv_obj_add_event_cb(btn, shutdown_cancel_cb, LV_EVENT_CLICKED, nullptr);
 
   lv_obj_t *btn_lbl = lv_label_create(btn);
   lv_label_set_text(btn_lbl, "Cancel");
-  lv_obj_set_style_text_font(btn_lbl, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_text_font(btn_lbl, RUI(&lv_font_montserrat_14, &lv_font_montserrat_24), 0);
   lv_obj_center(btn_lbl);
 
   shutdown_timer = lv_timer_create(shutdown_tick_cb, 1000, nullptr);
 }
 
+#if BOARD_HAS_PMIC
+// Real power-off countdown on the same card.
+//   hold = true   PWR long press: "Keep holding to power off" — letting go of
+//                 PWR cancels (power_button_released()), so there is no Cancel
+//                 button; reaching 0 powers off.
+//   hold = false  low battery: a plain countdown with Cancel.
+static void show_poweroff_popup(int seconds, bool hold)
+{
+  if (shutdown_popup) return;
+  show_shutdown_popup();
+  shutdown_poweroff = true;
+  shutdown_hold = hold;
+  shutdown_count = seconds;
+  if (hold) {
+    lv_obj_t *btn = lv_obj_get_child(shutdown_popup, 1);   // the Cancel button
+    if (btn) lv_obj_set_hidden(btn, true);
+    lv_obj_align(shutdown_cntdown_lbl, LV_ALIGN_CENTER, 0, 0);
+  }
+  shutdown_label_refresh();
+}
+#endif
+
 static void battery_longpress_cb(lv_event_t *e)
 {
   if (lv_event_get_code(e) != LV_EVENT_LONG_PRESSED) return;
-  lv_indev_wait_release(lv_indev_get_act());
+  lv_indev_wait_release(lv_indev_active());
   show_shutdown_popup();
 }
+
+#if BOARD_HAS_DISPLAY_BUTTON
+// PWR held 1.5 s with the display on (AMOLED): "Keep holding to power off"
+// with a 3 s countdown. Letting go cancels; reaching 0 is a REAL power-off —
+// the PMIC cuts every rail — at about 4.5 s, before the PMIC's own 6 s cut.
+// Deep sleep (alarm and BOOT can wake it) stays on the battery screen's
+// long-press. The card lives on overlay_cont, so the battery screen is opened
+// first when nothing is showing; any open overlay hosts it as it is.
+static void power_button_longpress()
+{
+  if (shutdown_popup) return;              // already counting down
+  Serial.println("[PWR] Power button held — keep holding to power off");
+  if (!overlay_cont) show_battery_screen();
+#if BOARD_HAS_PMIC
+  if (overlay_cont) show_poweroff_popup(3, true);
+#else
+  if (overlay_cont) show_shutdown_popup();
+#endif
+}
+
+// PWR let go: ends a "keep holding" countdown. Ignored otherwise — the
+// low-battery countdown and the deep-sleep one are not tied to the button.
+static void power_button_released()
+{
+  if (shutdown_popup && shutdown_hold) {
+    Serial.println("[PWR] Power button released — power-off cancelled");
+    shutdown_cancel();
+  }
+}
+#endif
 
 // ══════════════════════════════════════════════════════════════════════════════
 //  BATTERY TIMER
 // ══════════════════════════════════════════════════════════════════════════════
+// Battery screen temperature line. Only the sensors this board has:
+//   CPU    — the ESP32's on-die sensor (all boards); reads well above room
+//            temperature, more with WiFi busy, and is coarse (a few °C)
+//   Board  — the QMI8658's sensor (C6, AMOLED; the S3-LCD has no IMU)
+//   Chg    — the AXP2101 power chip, which runs charging (AMOLED)
+// Read only while the Battery screen is open (label_temps set).
+static void battery_temps_refresh()
+{
+  if (!label_temps) return;
+  char buf[64];
+  int  n = snprintf(buf, sizeof(buf), "CPU %d\xc2\xb0", (int)lroundf(temperatureRead()));
+  if (imuReady) {
+    imu.update();                                   // FastIMU reads temperature with each update
+    n += snprintf(buf + n, sizeof(buf) - n, "  %s %d\xc2\xb0",
+                  RUI("IMU", "Board"), (int)lroundf(imu.getTemp()));
+  }
+  const float pmic = BOARD_PMIC_TEMP_C();
+  if (!isnan(pmic))
+    snprintf(buf + n, sizeof(buf) - n, "  Chg %d\xc2\xb0", (int)lroundf(pmic));
+  lv_label_set_text(label_temps, buf);
+}
+
 static void battery_timer_callback(lv_timer_t * /*timer*/)
 {
   char     buf[24];
@@ -4739,6 +5323,7 @@ static void battery_timer_callback(lv_timer_t * /*timer*/)
   }
   if (label_percent)
     lv_label_set_text_fmt(label_percent, "%s  %d%%", battery_icon(pct), pct);
+  battery_temps_refresh();
 
   // ── Home screen clock colour by battery level ────────────────────────────
   //   > 25%  : white  (normal)
@@ -4759,13 +5344,22 @@ static void battery_timer_callback(lv_timer_t * /*timer*/)
     Serial.printf("[BAT] Critical: %d%% — auto-poweroff in 60s\n", pct);
     // Open battery screen so the user sees the warning
     show_battery_screen();
-    // Start shutdown countdown at 60 seconds instead of the normal 5
-    shutdown_count = 60;
+    // 60 s instead of the normal countdown. Set AFTER the popup opens: the
+    // popup starts its own count, which used to overwrite the 60 here.
+    // PMIC boards power off for real — deep sleep would only keep draining a
+    // nearly flat cell, and this path arms no wake source anyway.
+#if BOARD_HAS_PMIC
+    show_poweroff_popup(60, false);
+#else
     show_shutdown_popup();
-    // Override the countdown label to explain why
+    shutdown_count = 60;
+#endif
+    // Override the countdown label to explain why (the next tick shows the
+    // plain countdown again)
     if (shutdown_cntdown_lbl)
       lv_label_set_text_fmt(shutdown_cntdown_lbl,
-        "Low battery (%d%%)!\nSleeping in %ds...", pct, shutdown_count);
+        "Low battery (%d%%)!\n%s in %ds...", pct,
+        shutdown_poweroff ? "Power off" : "Deep sleep", shutdown_count);
   }
 }
 
@@ -4914,7 +5508,7 @@ static bool is_night_time(int hour)
 
 static void sched_gif_close_cb(lv_timer_t *t)
 {
-  lv_timer_del(t);
+  lv_timer_delete(t);
   sched_close_timer = nullptr;
   if (!overlay_cont) return;
 
@@ -4926,11 +5520,11 @@ static void sched_gif_close_cb(lv_timer_t *t)
   });
   lv_anim_set_values(&a, LV_OPA_COVER, LV_OPA_TRANSP);
   lv_anim_set_duration(&a, 800);
-  lv_anim_set_ready_cb(&a, [](lv_anim_t * /*a*/) {
+  lv_anim_set_completed_cb(&a, [](lv_anim_t * /*a*/) {
     if (overlay_cont) {
-      if (tilt_timer) { lv_timer_del(tilt_timer); tilt_timer = nullptr; }
+      if (tilt_timer) { lv_timer_delete(tilt_timer); tilt_timer = nullptr; }
       label_brightness = nullptr;
-      lv_obj_del(overlay_cont);
+      lv_obj_delete(overlay_cont);
       overlay_cont = nullptr;
       Serial.println("[ANIM] Scheduled GIF closed (fade)");
     }
@@ -4943,11 +5537,11 @@ static void sched_gif_close_cb(lv_timer_t *t)
 static void close_scheduled_gif()
 {
   if (sched_close_timer) {
-    lv_timer_del(sched_close_timer);
+    lv_timer_delete(sched_close_timer);
     sched_close_timer = nullptr;
   }
   if (overlay_cont) {
-    lv_obj_del(overlay_cont);
+    lv_obj_delete(overlay_cont);
     overlay_cont = nullptr;
     Serial.println("[SCHED] Scheduled GIF closed — alarm/timer taking priority");
   }
@@ -5000,15 +5594,15 @@ static void show_alarm_warning(const char *msg)
     lv_label_set_text(h, "HELLO!");
     lv_obj_set_style_text_font(h, &lv_font_montserrat_48, 0);
     lv_obj_set_style_text_color(h, lv_color_white(), 0);
-    lv_obj_align(h, LV_ALIGN_CENTER, 0, -34);
+    lv_obj_align(h, LV_ALIGN_CENTER, 0, RUI(-34, -60));
     lv_obj_t *w = lv_label_create(overlay_cont);
     lv_label_set_text(w, msg);
-    lv_obj_set_style_text_font(w, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_font(w, RUI(&lv_font_montserrat_16, &lv_font_montserrat_24), 0);
     lv_obj_set_style_text_color(w, lv_color_make(255, 180, 60), 0);
-    lv_label_set_long_mode(w, LV_LABEL_LONG_WRAP);
-    lv_obj_set_width(w, 300);
+    lv_label_set_long_mode(w, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_width(w, RUI(300, 380));
     lv_obj_set_style_text_align(w, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(w, LV_ALIGN_CENTER, 0, 32);
+    lv_obj_align(w, LV_ALIGN_CENTER, 0, RUI(32, 50));
     lv_obj_add_event_cb(overlay_cont, overlay_close_event_cb, LV_EVENT_CLICKED, nullptr);
   }
   buzzer_start_alarm();
@@ -5046,9 +5640,9 @@ static void run_daily_automation(int hour, int minute)
     if (overlay_cont) {
       Serial.println("[SCHED] Auto-closing sleep animation at 21:00");
       // Simulate a close — reuse the same logic as tapping to return
-      if (tilt_timer) { lv_timer_del(tilt_timer); tilt_timer = nullptr; }
+      if (tilt_timer) { lv_timer_delete(tilt_timer); tilt_timer = nullptr; }
       label_brightness = nullptr;
-      lv_obj_del(overlay_cont);
+      lv_obj_delete(overlay_cont);
       overlay_cont = nullptr;
     }
   }
@@ -5187,41 +5781,56 @@ static void clock_tick_cb(lv_timer_t * /*t*/)
 // ══════════════════════════════════════════════════════════════════════════════
 //  OVERLAY HELPERS
 // ══════════════════════════════════════════════════════════════════════════════
+static void overlay_close_now();
 static void overlay_close_event_cb(lv_event_t *e)
 {
   if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
   // A swipe releases inside this full-screen overlay, so LVGL follows the
   // gesture with a CLICKED on the same object. That is not "tap to return".
   if (swipe_consumed_tap) { swipe_consumed_tap = false; return; }
+  overlay_close_now();
+}
+
+// Pocket-safe boards: the analog clock closes on a hold, not a tap
+static void overlay_close_longpress_cb(lv_event_t *e)
+{
+  if (lv_event_get_code(e) != LV_EVENT_LONG_PRESSED) return;
+  lv_indev_wait_release(lv_indev_active());
+  overlay_close_now();
+}
+
+static void overlay_close_now()
+{
   if (overlay_cont) {
     label_adc_raw = nullptr;
+    label_temps   = nullptr;
     label_voltage = nullptr;
     label_percent = nullptr;
     // Cancel shutdown countdown if battery screen closed via tap
-    if (shutdown_timer) { lv_timer_del(shutdown_timer); shutdown_timer = nullptr; }
-    if (shutdown_popup) { lv_obj_del(shutdown_popup); shutdown_popup = nullptr; }
+    if (shutdown_timer) { lv_timer_delete(shutdown_timer); shutdown_timer = nullptr; }
+    if (shutdown_popup) { lv_obj_delete(shutdown_popup); shutdown_popup = nullptr; }
     shutdown_cntdown_lbl = nullptr;
     shutdown_count = 5;
     // Clear WiFi detail popup pointer (object will be destroyed with overlay)
     wifi_detail_popup = nullptr;
     // Stop tilt timer (status screen brightness or emotion GIF mode)
     if (tilt_timer) {
-      lv_timer_del(tilt_timer);
+      lv_timer_delete(tilt_timer);
       tilt_timer = nullptr;
     }
     emotion_tilt_active = false;
     emotion_current_gif = nullptr;
     label_brightness = nullptr;  // label is about to be destroyed
     // Cancel scheduled GIF auto-close if user taps during animation
-    if (sched_close_timer) { lv_timer_del(sched_close_timer); sched_close_timer = nullptr; }
+    if (sched_close_timer) { lv_timer_delete(sched_close_timer); sched_close_timer = nullptr; }
     // Cancel analog clock refresh timer
-    if (aclock_timer) { lv_timer_del(aclock_timer); aclock_timer = nullptr; }
+    if (aclock_timer) { lv_timer_delete(aclock_timer); aclock_timer = nullptr; }
 #if BOARD_HAS_USB_HID
     hid_jiggle_stop();   // returning to clock view stops the mouse jiggler
 #endif
     // Stop buzzer if alarm was playing (screen touch = acknowledge alarm)
     buzzer_stop();
-    lv_obj_del(overlay_cont);  // frees GIF decoder + canvas automatically
+    lv_obj_delete(overlay_cont);  // frees GIF decoder + canvas automatically
     overlay_cont = nullptr;
     Serial.printf("[GIF] closed, heap free=%u\n",
                   (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT));
@@ -5234,8 +5843,17 @@ static lv_obj_t *make_overlay(lv_color_t bg_color)
   // down by a timer between the gesture and the release, the pending flag would
   // otherwise swallow the first tap on whatever screen opens next.
   swipe_consumed_tap = false;
-  lv_obj_t *cont = lv_obj_create(lv_scr_act());
+  // Every make_overlay() caller has a round layout, so the overlay goes on the
+  // real screen (the whole panel), never on the legacy stage. On the LCD boards
+  // lv_screen_active() and ui_parent() are the same object.
+  lv_obj_t *cont = lv_obj_create(lv_screen_active());
   lv_obj_set_size(cont, LV_PCT(100), LV_PCT(100));
+#if BOARD_ROUND_UI
+  lv_obj_set_style_text_font(cont, &lv_font_montserrat_24, 0);   // inherited by unstyled labels
+  // AMOLED: the callers' dark navy/grey tints would light the whole circle
+  // faintly; true black leaves only the content lit.
+  bg_color = lv_color_black();
+#endif
   lv_obj_align(cont, LV_ALIGN_CENTER, 0, 0);
   lv_obj_set_style_bg_color(cont, bg_color, 0);
   lv_obj_set_style_bg_opa(cont, LV_OPA_COVER, 0);
@@ -5253,7 +5871,10 @@ static void add_back_hint(lv_obj_t *parent)
   lv_label_set_text(hint, LV_SYMBOL_LEFT " tap to return");
   lv_obj_set_style_text_color(hint, lv_color_make(120, 120, 120), 0);
   lv_obj_set_style_text_opa(hint, LV_OPA_50, 0);
-  lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -6);
+  // Round overlays (children of the real screen) keep the hint off the curve.
+  const bool round_parent = BOARD_ROUND_UI && lv_obj_get_parent(parent) == lv_screen_active();
+  if (round_parent) lv_obj_set_style_text_font(hint, &lv_font_montserrat_16, 0);
+  lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, round_parent ? -48 : -6);
   lv_obj_set_ignore_layout(hint, true);
 }
 
@@ -5309,8 +5930,8 @@ static void show_gif_fullscreen(const char *path)
       lv_obj_t *err = lv_label_create(overlay_cont);
       lv_label_set_text_fmt(err, LV_SYMBOL_WARNING "  GIF not found on %s", storage_label());
       lv_obj_set_style_text_color(err, lv_color_white(), 0);
-      lv_label_set_long_mode(err, LV_LABEL_LONG_WRAP);
-      lv_obj_set_width(err, screenWidth - 20);
+      lv_label_set_long_mode(err, LV_LABEL_LONG_MODE_WRAP);
+      lv_obj_set_width(err, RUI(screenWidth - 20, 360));
       lv_obj_align(err, LV_ALIGN_CENTER, 0, 0);
     } else if (largest < 90000) {
       // One shortfall, two causes, opposite remedies. On a board that ships
@@ -5333,8 +5954,8 @@ static void show_gif_fullscreen(const char *path)
         ? LV_SYMBOL_WARNING "  PSRAM not enabled - set Tools > PSRAM > OPI PSRAM"
         : LV_SYMBOL_WARNING "  Not enough RAM - resize GIF to 160x86");
       lv_obj_set_style_text_color(err, lv_color_white(), 0);
-      lv_label_set_long_mode(err, LV_LABEL_LONG_WRAP);
-      lv_obj_set_width(err, screenWidth - 20);
+      lv_label_set_long_mode(err, LV_LABEL_LONG_MODE_WRAP);
+      lv_obj_set_width(err, RUI(screenWidth - 20, 360));
       lv_obj_align(err, LV_ALIGN_CENTER, 0, 0);
     } else {
       lv_obj_t *gif = lv_gif_create(overlay_cont);
@@ -5347,7 +5968,9 @@ static void show_gif_fullscreen(const char *path)
 
       // Scale 2× so a 160×86 source fills the 320×172 screen
       // (if you kept the original 320×172 GIF, remove the lv_image_set_scale line)
-      lv_image_set_scale(gif, 512);                 // 256=1x  512=2x
+      // Round panel: 2.75× = 440×236, the width of the circle's middle band;
+      // only the (black) far corners of the frame fall outside the glass.
+      lv_image_set_scale(gif, RUI(512, 704));       // 256=1x  512=2x  704=2.75x
       lv_obj_align(gif, LV_ALIGN_CENTER, 0, 0);
       lv_obj_set_style_pad_all(gif, 0, 0);
       lv_obj_set_clickable(gif, true);
@@ -5431,7 +6054,7 @@ static void tilt_poll_cb(lv_timer_t * /*t*/)
 // so one swipe is one 10% step — swipe again for the next.
 static void brightness_swipe_cb(lv_event_t * /*e*/)
 {
-  switch (lv_indev_get_gesture_dir(lv_indev_get_act())) {
+  switch (lv_indev_get_gesture_dir(lv_indev_active())) {
     case LV_DIR_LEFT:  set_brightness(brightnessPercent - 10); break;
     case LV_DIR_RIGHT: set_brightness(brightnessPercent + 10); break;
     default: return;   // vertical swipe: leave it to the tap-to-return handler
@@ -5465,19 +6088,19 @@ static void show_status_screen(void)
       lv_label_set_text(title, "Status");  // RTC not set yet
     }
   }
-  lv_obj_set_style_text_font(title, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_text_font(title, RUI(&lv_font_montserrat_14, &lv_font_montserrat_24), 0);
   lv_obj_set_style_text_color(title, lv_color_make(180, 180, 220), 0);
-  lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 8);
+  lv_obj_align(title, LV_ALIGN_TOP_MID, 0, RUI(8, 72));
   lv_obj_set_ignore_layout(title, true);
 
   // ── Separator ─────────────────────────────────────────────────────────────
   lv_obj_t *sep = lv_obj_create(overlay_cont);
-  lv_obj_set_size(sep, LV_PCT(85), 1);
+  lv_obj_set_size(sep, RUI(LV_PCT(85), 320), 1);
   lv_obj_set_style_bg_color(sep, lv_color_make(50, 60, 100), 0);
   lv_obj_set_style_bg_opa(sep, LV_OPA_COVER, 0);
   lv_obj_set_style_border_width(sep, 0, 0);
   lv_obj_set_style_radius(sep, 0, 0);
-  lv_obj_align(sep, LV_ALIGN_TOP_MID, 0, 30);
+  lv_obj_align(sep, LV_ALIGN_TOP_MID, 0, RUI(30, 112));
   lv_obj_set_ignore_layout(sep, true);
 
   // ── Row 1: WiFi  (y = -28 from mid = ~58px from top) ─────────────────────
@@ -5490,7 +6113,7 @@ static void show_status_screen(void)
   else if (wifiMode == WM_OFF)                  wifi_color = lv_color_make(120, 120, 140); // grey
   else                                          wifi_color = lv_color_make(200, 80, 80);   // red
   lv_obj_set_style_text_color(wifi_icon, wifi_color, 0);
-  lv_obj_align(wifi_icon, LV_ALIGN_LEFT_MID, 20, -28);
+  lv_obj_align(wifi_icon, LV_ALIGN_LEFT_MID, RUI(20, 56), RUI(-28, -46));
   lv_obj_set_ignore_layout(wifi_icon, true);
 
   lv_obj_t *wifi_val = lv_label_create(overlay_cont);
@@ -5520,7 +6143,7 @@ static void show_status_screen(void)
     lv_label_set_text(wifi_val, "Offline");
   }
   lv_obj_set_style_text_color(wifi_val, wifi_color, 0);
-  lv_obj_align(wifi_val, LV_ALIGN_LEFT_MID, 44, -28);
+  lv_obj_align(wifi_val, LV_ALIGN_LEFT_MID, RUI(44, 100), RUI(-28, -46));
   lv_obj_set_ignore_layout(wifi_val, true);
 
   // Long-press anywhere on the status overlay shows the WiFi detail popup
@@ -5546,20 +6169,20 @@ static void show_status_screen(void)
   lv_obj_t *ntp_icon = lv_label_create(overlay_cont);
   lv_label_set_text(ntp_icon, LV_SYMBOL_REFRESH);
   lv_obj_set_style_text_color(ntp_icon, ntp_col, 0);
-  lv_obj_align(ntp_icon, LV_ALIGN_LEFT_MID, 20, 0);
+  lv_obj_align(ntp_icon, LV_ALIGN_LEFT_MID, RUI(20, 56), 0);
   lv_obj_set_ignore_layout(ntp_icon, true);
 
   lv_obj_t *ntp_val = lv_label_create(overlay_cont);
   lv_label_set_text(ntp_val, ntp_txt);
   lv_obj_set_style_text_color(ntp_val, ntp_col, 0);
-  lv_obj_align(ntp_val, LV_ALIGN_LEFT_MID, 44, 0);
+  lv_obj_align(ntp_val, LV_ALIGN_LEFT_MID, RUI(44, 100), 0);
   lv_obj_set_ignore_layout(ntp_val, true);
 
   // ── Row 3: Brightness  (y = +28 from mid = ~114px from top) ──────────────
   label_brightness = lv_label_create(overlay_cont);
   brightness_label_refresh(brightnessPercent);
   lv_obj_set_style_text_color(label_brightness, lv_color_make(200, 200, 100), 0);
-  lv_obj_align(label_brightness, LV_ALIGN_LEFT_MID, 20, 28);
+  lv_obj_align(label_brightness, LV_ALIGN_LEFT_MID, RUI(20, 56), RUI(28, 46));
   lv_obj_set_ignore_layout(label_brightness, true);
 
   // Swipe left/right to adjust brightness — available on both boards.
@@ -5598,68 +6221,94 @@ static void show_battery_screen(void)
   label_percent = lv_label_create(overlay_cont);
   lv_label_set_text_fmt(label_percent, "%s  Battery  %d%%",
                         battery_icon(pct_now), pct_now);
-  lv_obj_set_style_text_font(label_percent, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_text_font(label_percent, RUI(&lv_font_montserrat_14, &lv_font_montserrat_24), 0);
   lv_obj_set_style_text_color(label_percent, lv_color_make(180, 180, 220), 0);
-  lv_obj_align(label_percent, LV_ALIGN_TOP_MID, 0, 8);
+  lv_obj_align(label_percent, LV_ALIGN_TOP_MID, 0, RUI(8, 72));
   lv_obj_set_ignore_layout(label_percent, true);
 
   lv_obj_t *sep = lv_obj_create(overlay_cont);
-  lv_obj_set_size(sep, LV_PCT(85), 1);
+  lv_obj_set_size(sep, RUI(LV_PCT(85), 320), 1);
   lv_obj_set_style_bg_color(sep, lv_color_make(50, 60, 100), 0);
   lv_obj_set_style_bg_opa(sep, LV_OPA_COVER, 0);
   lv_obj_set_style_border_width(sep, 0, 0);
   lv_obj_set_style_radius(sep, 0, 0);
-  lv_obj_align(sep, LV_ALIGN_TOP_MID, 0, 30);
+  lv_obj_align(sep, LV_ALIGN_TOP_MID, 0, RUI(30, 112));
   lv_obj_set_ignore_layout(sep, true);
 
   // ── Row 1: Voltage ────────────────────────────────────────────────────────
   lv_obj_t *v_key = lv_label_create(overlay_cont);
   lv_label_set_text(v_key, "Voltage");
   lv_obj_set_style_text_color(v_key, lv_color_make(140, 140, 180), 0);
-  lv_obj_align(v_key, LV_ALIGN_LEFT_MID, 24, -22);
+  lv_obj_align(v_key, LV_ALIGN_LEFT_MID, RUI(24, 64), RUI(-34, -70));
   lv_obj_set_ignore_layout(v_key, true);
 
   label_voltage = lv_label_create(overlay_cont);
   lv_label_set_text(label_voltage, "--- V");
-  lv_obj_set_style_text_font(label_voltage, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_text_font(label_voltage, RUI(&lv_font_montserrat_14, &lv_font_montserrat_24), 0);
   lv_obj_set_style_text_color(label_voltage, lv_color_make(100, 220, 120), 0);
-  lv_obj_align(label_voltage, LV_ALIGN_RIGHT_MID, -24, -22);
+  lv_obj_align(label_voltage, LV_ALIGN_RIGHT_MID, RUI(-24, -64), RUI(-34, -70));
   lv_obj_set_ignore_layout(label_voltage, true);
 
   // ── Row 2: ADC raw ────────────────────────────────────────────────────────
   lv_obj_t *adc_key = lv_label_create(overlay_cont);
   lv_label_set_text(adc_key, BOARD_BATTERY_RAW_LABEL);   // "ADC raw" / "PMIC mV"
   lv_obj_set_style_text_color(adc_key, lv_color_make(140, 140, 180), 0);
-  lv_obj_align(adc_key, LV_ALIGN_LEFT_MID, 24, 4);
+  lv_obj_align(adc_key, LV_ALIGN_LEFT_MID, RUI(24, 64), RUI(-12, -26));
   lv_obj_set_ignore_layout(adc_key, true);
 
   label_adc_raw = lv_label_create(overlay_cont);
   lv_label_set_text(label_adc_raw, "---");
-  lv_obj_set_style_text_font(label_adc_raw, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_text_font(label_adc_raw, RUI(&lv_font_montserrat_14, &lv_font_montserrat_24), 0);
   lv_obj_set_style_text_color(label_adc_raw, lv_color_white(), 0);
-  lv_obj_align(label_adc_raw, LV_ALIGN_RIGHT_MID, -24, 4);
+  lv_obj_align(label_adc_raw, LV_ALIGN_RIGHT_MID, RUI(-24, -64), RUI(-12, -26));
   lv_obj_set_ignore_layout(label_adc_raw, true);
 
   // ── Row 3: Firmware version ──────────────────────────────────────────────
   lv_obj_t *fw_key = lv_label_create(overlay_cont);
   lv_label_set_text(fw_key, "Firmware");
   lv_obj_set_style_text_color(fw_key, lv_color_make(140, 140, 180), 0);
-  lv_obj_align(fw_key, LV_ALIGN_LEFT_MID, 24, 30);
+  lv_obj_align(fw_key, LV_ALIGN_LEFT_MID, RUI(24, 64), RUI(10, 18));
   lv_obj_set_ignore_layout(fw_key, true);
 
   lv_obj_t *fw_val = lv_label_create(overlay_cont);
   lv_label_set_text(fw_val, FW_VERSION);
-  lv_obj_set_style_text_font(fw_val, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_text_font(fw_val, RUI(&lv_font_montserrat_14, &lv_font_montserrat_24), 0);
   lv_obj_set_style_text_color(fw_val, lv_color_white(), 0);
-  lv_obj_align(fw_val, LV_ALIGN_RIGHT_MID, -24, 30);
+  lv_obj_align(fw_val, LV_ALIGN_RIGHT_MID, RUI(-24, -64), RUI(10, 18));
   lv_obj_set_ignore_layout(fw_val, true);
+
+  // ── Row 4: Temperatures ──────────────────────────────────────────────────
+  // LCD: "Temp" key + values on the right, like the rows above. Round: one
+  // centred line (three values do not fit beside a key on the curve).
+#if !BOARD_ROUND_UI
+  lv_obj_t *t_key = lv_label_create(overlay_cont);
+  lv_label_set_text(t_key, "Temp");
+  lv_obj_set_style_text_color(t_key, lv_color_make(140, 140, 180), 0);
+  lv_obj_align(t_key, LV_ALIGN_LEFT_MID, 24, 32);
+  lv_obj_set_ignore_layout(t_key, true);
+#endif
+  label_temps = lv_label_create(overlay_cont);
+  lv_label_set_text(label_temps, "--");
+  lv_obj_set_style_text_font(label_temps, RUI(&lv_font_montserrat_14, &lv_font_montserrat_24), 0);
+  lv_obj_set_style_text_color(label_temps, lv_color_make(240, 170, 90), 0);
+#if BOARD_ROUND_UI
+  lv_obj_align(label_temps, LV_ALIGN_CENTER, 0, 64);
+#else
+  lv_obj_align(label_temps, LV_ALIGN_RIGHT_MID, -24, 32);
+#endif
+  lv_obj_set_ignore_layout(label_temps, true);
 
   // ── Row 4: Power-off hint ─────────────────────────────────────────────────
   lv_obj_t *pwr_hint = lv_label_create(overlay_cont);
-  lv_label_set_text(pwr_hint, LV_SYMBOL_POWER "  hold to power off");
+  lv_label_set_text(pwr_hint, LV_SYMBOL_POWER "  hold for deep sleep");
   lv_obj_set_style_text_color(pwr_hint, lv_color_make(160, 100, 100), 0);
   lv_obj_set_style_text_opa(pwr_hint, LV_OPA_70, 0);
+#if BOARD_ROUND_UI
+  lv_obj_set_style_text_font(pwr_hint, &lv_font_montserrat_16, 0);
+  lv_obj_align(pwr_hint, LV_ALIGN_CENTER, 0, 102);
+#else
   lv_obj_align(pwr_hint, LV_ALIGN_LEFT_MID, 24, 56);
+#endif
   lv_obj_set_ignore_layout(pwr_hint, true);
 
   // Long-press triggers the 5-second shutdown countdown popup
@@ -5702,6 +6351,7 @@ static lv_obj_t *se_min_lbl    = nullptr;
 static lv_obj_t *se_onoff_lbl  = nullptr;
 static int  edit_hour           = 0;
 static int  edit_min            = 0;
+static int  edit_sec            = 0;     // timer seconds (round timer editor only)
 static bool edit_enabled        = false;
 static int  edit_day            = 1;
 static int  edit_month          = 1;   // 1-12
@@ -5781,6 +6431,19 @@ static lv_obj_t *se_zone(lv_obj_t *p,int x,int y,int w,int h,lv_event_cb_t cb)
   return z;
 }
 
+// se_zone() for screens with a round layout: same zone, coordinates written for
+// the 320x172 screen and mapped with RX/RY/RS. Identical to se_zone() on the
+// LCD boards. (se_zone() itself stays literal: screens still on the legacy
+// stage use it.)
+#if BOARD_ROUND_UI
+static lv_obj_t *se_zone_r(lv_obj_t *p,int x,int y,int w,int h,lv_event_cb_t cb)
+{
+  return se_zone(p, RX(x), RY(y), RS(w), RS(h), cb);
+}
+#else
+  #define se_zone_r se_zone    // literally the same call on the LCD boards
+#endif
+
 // ── Value edit callbacks ───────────────────────────────────────────────────────
 static void se_h_up(lv_event_t*e){if(lv_event_get_code(e)==LV_EVENT_PRESSED){edit_hour=(edit_hour+1)%24;se_refresh();}}
 static void se_h_dn(lv_event_t*e){if(lv_event_get_code(e)==LV_EVENT_PRESSED){edit_hour=(edit_hour+23)%24;se_refresh();}}
@@ -5842,7 +6505,7 @@ static void se_yr_dn(lv_event_t*e){if(lv_event_get_code(e)==LV_EVENT_PRESSED){if
 // ── Clock editor: HH:MM on top row + DD/MON/YYYY on second row ───────────────
 static void open_clock_editor()
 {
-  if (editor_cont) { lv_obj_del(editor_cont); editor_cont=nullptr; }
+  if (editor_cont) { lv_obj_delete(editor_cont); editor_cont=nullptr; }
   se_hour_lbl=se_min_lbl=se_onoff_lbl=nullptr;
   se_wifi_labels_reset();
   se_day_lbl=se_mon_lbl=se_yr_lbl=nullptr;
@@ -5856,8 +6519,8 @@ static void open_clock_editor()
   edit_year  = 1900 + t.tm_year;
 
   editor_cont=lv_obj_create(modal_cont);
-  lv_obj_set_size(editor_cont,320,172); lv_obj_set_pos(editor_cont,0,0);
-  lv_obj_set_style_bg_color(editor_cont,lv_color_make(8,12,28),0);
+  lv_obj_set_size(editor_cont,DISP_H_RES,DISP_V_RES); lv_obj_set_pos(editor_cont,0,0);
+  lv_obj_set_style_bg_color(editor_cont,RUI(lv_color_make(8,12,28),lv_color_black()),0);
   lv_obj_set_style_bg_opa(editor_cont,LV_OPA_COVER,0);
   lv_obj_set_style_border_width(editor_cont,0,0);
   lv_obj_set_style_pad_all(editor_cont,0,0);
@@ -5883,7 +6546,7 @@ static void open_clock_editor()
 
   auto mkcont=[&](int x,int w,int y,int h)->lv_obj_t*{
     lv_obj_t*cont=lv_obj_create(editor_cont);
-    lv_obj_set_size(cont,w,h); lv_obj_set_pos(cont,x,y);
+    lv_obj_set_size(cont,RS(w),RS(h)); lv_obj_set_pos(cont,RX(x),RY(y));
     lv_obj_set_style_bg_opa(cont,LV_OPA_TRANSP,0);
     lv_obj_set_style_border_width(cont,0,0); lv_obj_set_style_pad_all(cont,0,0);
     lv_obj_set_style_radius(cont,0,0); lv_obj_set_scrollable(cont, false);
@@ -5893,27 +6556,27 @@ static void open_clock_editor()
   auto mkarr=[&](int x,int w,int y,const char*s,bool small){
     lv_obj_t*a=lv_label_create(editor_cont); lv_label_set_text(a,s);
     lv_obj_set_style_text_color(a,lv_color_make(100,120,200),0);
-    if (small) lv_obj_set_style_text_font(a,&lv_font_montserrat_14,0);
-    lv_obj_set_pos(a,x,y); lv_obj_set_width(a,w);
+    if (small) lv_obj_set_style_text_font(a,RF_14,0);
+    lv_obj_set_pos(a,RX(x),RY(y)); lv_obj_set_width(a,RS(w));
     lv_obj_set_style_text_align(a,LV_TEXT_ALIGN_CENTER,0);
   };
 
   // ── Time row ─────────────────────────────────────────────────────────────
   lv_obj_t*hc=mkcont(HX,HW,TY,TH);
   se_hour_lbl=lv_label_create(hc);
-  lv_obj_set_style_text_font(se_hour_lbl,&lv_font_montserrat_48,0);
+  lv_obj_set_style_text_font(se_hour_lbl,RF_DIGITS48,0);
   lv_obj_set_style_text_color(se_hour_lbl,lv_color_white(),0);
   lv_obj_set_size(se_hour_lbl,LV_SIZE_CONTENT,LV_SIZE_CONTENT);
   lv_obj_align(se_hour_lbl,LV_ALIGN_CENTER,0,0);
 
   lv_obj_t*col=lv_label_create(editor_cont); lv_label_set_text(col,":");
-  lv_obj_set_style_text_font(col,&lv_font_montserrat_48,0);
+  lv_obj_set_style_text_font(col,RF_DIGITS48,0);
   lv_obj_set_style_text_color(col,lv_color_make(140,140,180),0);
-  lv_obj_set_pos(col,158,TY);   // midpoint of the HH/mm gap, less the 2px optical nudge
+  lv_obj_set_pos(col,RX(158),RY(TY));   // midpoint of the HH/mm gap, less the 2px optical nudge
 
   lv_obj_t*mc=mkcont(MX,MW,TY,TH);
   se_min_lbl=lv_label_create(mc);
-  lv_obj_set_style_text_font(se_min_lbl,&lv_font_montserrat_48,0);
+  lv_obj_set_style_text_font(se_min_lbl,RF_DIGITS48,0);
   lv_obj_set_style_text_color(se_min_lbl,lv_color_white(),0);
   lv_obj_set_size(se_min_lbl,LV_SIZE_CONTENT,LV_SIZE_CONTENT);
   lv_obj_align(se_min_lbl,LV_ALIGN_CENTER,0,0);
@@ -5929,14 +6592,14 @@ static void open_clock_editor()
   int t_mid = TY+TH/2;   //  48
   int t_top = TY-TA;     //   8  — same y as mkarr(...,TY-TA,...)
   int t_bot = DY-DA;     //  96  — same y as mkarr(...,DY-DA,...)
-  se_zone(editor_cont,ZL, t_top,ZTM-ZL,t_mid-t_top,se_h_up);
-  se_zone(editor_cont,ZL, t_mid,ZTM-ZL,t_bot-t_mid,se_h_dn);
-  se_zone(editor_cont,ZTM,t_top,ZR-ZTM,t_mid-t_top,se_m_up);
-  se_zone(editor_cont,ZTM,t_mid,ZR-ZTM,t_bot-t_mid,se_m_dn);
+  se_zone_r(editor_cont,ZL, t_top,ZTM-ZL,t_mid-t_top,se_h_up);
+  se_zone_r(editor_cont,ZL, t_mid,ZTM-ZL,t_bot-t_mid,se_h_dn);
+  se_zone_r(editor_cont,ZTM,t_top,ZR-ZTM,t_mid-t_top,se_m_up);
+  se_zone_r(editor_cont,ZTM,t_mid,ZR-ZTM,t_bot-t_mid,se_m_dn);
 
   // ── Thin divider between time and date rows ───────────────────────────────
   lv_obj_t*div=lv_obj_create(editor_cont);
-  lv_obj_set_size(div,240,1); lv_obj_set_pos(div,40,DY-DA-4);   // y=92, above date ▲
+  lv_obj_set_size(div,RS(240),1); lv_obj_set_pos(div,RX(40),RY(DY-DA-4));   // y=92, above date ▲
   lv_obj_set_style_bg_color(div,lv_color_make(50,60,100),0);
   lv_obj_set_style_bg_opa(div,LV_OPA_COVER,0);
   lv_obj_set_style_border_width(div,0,0); lv_obj_set_style_radius(div,0,0);
@@ -5945,31 +6608,31 @@ static void open_clock_editor()
   // ── Date row ─────────────────────────────────────────────────────────────
   lv_obj_t*dc=mkcont(DDX,DDW,DY,DH);
   se_day_lbl=lv_label_create(dc);
-  lv_obj_set_style_text_font(se_day_lbl,&lv_font_montserrat_16,0);
+  lv_obj_set_style_text_font(se_day_lbl,RF_16,0);
   lv_obj_set_style_text_color(se_day_lbl,lv_color_white(),0);
   lv_obj_set_size(se_day_lbl,LV_SIZE_CONTENT,LV_SIZE_CONTENT);
   lv_obj_align(se_day_lbl,LV_ALIGN_CENTER,0,0);
 
   lv_obj_t*s1=lv_label_create(editor_cont); lv_label_set_text(s1,"/");
-  lv_obj_set_style_text_font(s1,&lv_font_montserrat_16,0);
+  lv_obj_set_style_text_font(s1,RF_16,0);
   lv_obj_set_style_text_color(s1,lv_color_make(140,140,180),0);
-  lv_obj_set_pos(s1,DDX+DDW,DY+1);
+  lv_obj_set_pos(s1,RX(DDX+DDW),RY(DY+1));
 
   lv_obj_t*mnc=mkcont(MOX,MOW,DY,DH);
   se_mon_lbl=lv_label_create(mnc);
-  lv_obj_set_style_text_font(se_mon_lbl,&lv_font_montserrat_16,0);
+  lv_obj_set_style_text_font(se_mon_lbl,RF_16,0);
   lv_obj_set_style_text_color(se_mon_lbl,lv_color_white(),0);
   lv_obj_set_size(se_mon_lbl,LV_SIZE_CONTENT,LV_SIZE_CONTENT);
   lv_obj_align(se_mon_lbl,LV_ALIGN_CENTER,0,0);
 
   lv_obj_t*s2=lv_label_create(editor_cont); lv_label_set_text(s2,"/");
-  lv_obj_set_style_text_font(s2,&lv_font_montserrat_16,0);
+  lv_obj_set_style_text_font(s2,RF_16,0);
   lv_obj_set_style_text_color(s2,lv_color_make(140,140,180),0);
-  lv_obj_set_pos(s2,MOX+MOW,DY+1);
+  lv_obj_set_pos(s2,RX(MOX+MOW),RY(DY+1));
 
   lv_obj_t*yc=mkcont(YX,YW,DY,DH);
   se_yr_lbl=lv_label_create(yc);
-  lv_obj_set_style_text_font(se_yr_lbl,&lv_font_montserrat_16,0);
+  lv_obj_set_style_text_font(se_yr_lbl,RF_16,0);
   lv_obj_set_style_text_color(se_yr_lbl,lv_color_white(),0);
   lv_obj_set_size(se_yr_lbl,LV_SIZE_CONTENT,LV_SIZE_CONTENT);
   lv_obj_align(se_yr_lbl,LV_ALIGN_CENTER,0,0);
@@ -5982,18 +6645,21 @@ static void open_clock_editor()
   mkarr(YX, YW, DY-DA,LV_SYMBOL_UP,true);
   mkarr(YX, YW, DY+DH+2,LV_SYMBOL_DOWN,true);
 
-  se_zone(editor_cont,ZL, DY-DA,ZD1-ZL, DH/2+DA,   se_day_up);
-  se_zone(editor_cont,ZL, d_mid,ZD1-ZL, DH/2+DA+4, se_day_dn);
-  se_zone(editor_cont,ZD1,DY-DA,ZD2-ZD1,DH/2+DA,   se_mon_up);
-  se_zone(editor_cont,ZD1,d_mid,ZD2-ZD1,DH/2+DA+4, se_mon_dn);
-  se_zone(editor_cont,ZD2,DY-DA,ZR-ZD2, DH/2+DA,   se_yr_up);
-  se_zone(editor_cont,ZD2,d_mid,ZR-ZD2, DH/2+DA+4, se_yr_dn);
+  se_zone_r(editor_cont,ZL, DY-DA,ZD1-ZL, DH/2+DA,   se_day_up);
+  se_zone_r(editor_cont,ZL, d_mid,ZD1-ZL, DH/2+DA+4, se_day_dn);
+  se_zone_r(editor_cont,ZD1,DY-DA,ZD2-ZD1,DH/2+DA,   se_mon_up);
+  se_zone_r(editor_cont,ZD1,d_mid,ZD2-ZD1,DH/2+DA+4, se_mon_dn);
+  se_zone_r(editor_cont,ZD2,DY-DA,ZR-ZD2, DH/2+DA,   se_yr_up);
+  se_zone_r(editor_cont,ZD2,d_mid,ZR-ZD2, DH/2+DA+4, se_yr_dn);
 
   lv_obj_t*hint=lv_label_create(editor_cont);
   lv_label_set_text(hint,"hold to save & exit");
   lv_obj_set_style_text_color(hint,lv_color_make(100,100,120),0);
   lv_obj_set_style_text_opa(hint,LV_OPA_60,0);
-  lv_obj_align(hint,LV_ALIGN_BOTTOM_MID,0,-4);
+#if BOARD_ROUND_UI
+  lv_obj_set_style_text_font(hint,RF_HINT,0);   // LCD keeps the theme default
+#endif
+  lv_obj_align(hint,LV_ALIGN_BOTTOM_MID,0,RYB(-4));
 
   se_refresh();
 }
@@ -6001,14 +6667,14 @@ static void open_clock_editor()
 // ── Open shared HH:MM (+ optional toggle) editor ─────────────────────────────
 static void open_editor(int h,int m,bool enabled,bool show_toggle)
 {
-  if (editor_cont) { lv_obj_del(editor_cont); editor_cont=nullptr; }
+  if (editor_cont) { lv_obj_delete(editor_cont); editor_cont=nullptr; }
   se_hour_lbl=se_min_lbl=se_onoff_lbl=nullptr;
   se_wifi_labels_reset();
   edit_hour=h; edit_min=m; edit_enabled=enabled;
 
   editor_cont=lv_obj_create(modal_cont);
-  lv_obj_set_size(editor_cont,320,172); lv_obj_set_pos(editor_cont,0,0);
-  lv_obj_set_style_bg_color(editor_cont,lv_color_make(8,12,28),0);
+  lv_obj_set_size(editor_cont,DISP_H_RES,DISP_V_RES); lv_obj_set_pos(editor_cont,0,0);
+  lv_obj_set_style_bg_color(editor_cont,RUI(lv_color_make(8,12,28),lv_color_black()),0);
   lv_obj_set_style_bg_opa(editor_cont,LV_OPA_COVER,0);
   lv_obj_set_style_border_width(editor_cont,0,0);
   lv_obj_set_style_pad_all(editor_cont,0,0);
@@ -6021,7 +6687,7 @@ static void open_editor(int h,int m,bool enabled,bool show_toggle)
 
   auto mkcont=[&](int x,int w,int y,int h2)->lv_obj_t*{
     lv_obj_t*cont=lv_obj_create(editor_cont);
-    lv_obj_set_size(cont,w,h2); lv_obj_set_pos(cont,x,y);
+    lv_obj_set_size(cont,RS(w),RS(h2)); lv_obj_set_pos(cont,RX(x),RY(y));
     lv_obj_set_style_bg_opa(cont,LV_OPA_TRANSP,0);
     lv_obj_set_style_border_width(cont,0,0); lv_obj_set_style_pad_all(cont,0,0);
     lv_obj_set_style_radius(cont,0,0); lv_obj_set_scrollable(cont, false);
@@ -6030,28 +6696,28 @@ static void open_editor(int h,int m,bool enabled,bool show_toggle)
   auto mkarr=[&](int x,int w,int y,const char*s){
     lv_obj_t*a=lv_label_create(editor_cont); lv_label_set_text(a,s);
     lv_obj_set_style_text_color(a,lv_color_make(100,120,200),0);
-    lv_obj_set_pos(a,x,y); lv_obj_set_width(a,w);
+    lv_obj_set_pos(a,RX(x),RY(y)); lv_obj_set_width(a,RS(w));
     lv_obj_set_style_text_align(a,LV_TEXT_ALIGN_CENTER,0);
   };
 
   // HH
   lv_obj_t*hc=mkcont(HX,HW,VY,VH);
   se_hour_lbl=lv_label_create(hc);
-  lv_obj_set_style_text_font(se_hour_lbl,&lv_font_montserrat_48,0);
+  lv_obj_set_style_text_font(se_hour_lbl,RF_DIGITS48,0);
   lv_obj_set_style_text_color(se_hour_lbl,lv_color_white(),0);
   lv_obj_set_size(se_hour_lbl,LV_SIZE_CONTENT,LV_SIZE_CONTENT);
   lv_obj_align(se_hour_lbl,LV_ALIGN_CENTER,0,0);
 
   // Colon
   lv_obj_t*col=lv_label_create(editor_cont); lv_label_set_text(col,":");
-  lv_obj_set_style_text_font(col,&lv_font_montserrat_48,0);
+  lv_obj_set_style_text_font(col,RF_DIGITS48,0);
   lv_obj_set_style_text_color(col,lv_color_make(140,140,180),0);
-  lv_obj_set_pos(col,124,VY);
+  lv_obj_set_pos(col,RX(124),RY(VY));
 
   // MM
   lv_obj_t*mc=mkcont(MX,MW,VY,VH);
   se_min_lbl=lv_label_create(mc);
-  lv_obj_set_style_text_font(se_min_lbl,&lv_font_montserrat_48,0);
+  lv_obj_set_style_text_font(se_min_lbl,RF_DIGITS48,0);
   lv_obj_set_style_text_color(se_min_lbl,lv_color_white(),0);
   lv_obj_set_size(se_min_lbl,LV_SIZE_CONTENT,LV_SIZE_CONTENT);
   lv_obj_align(se_min_lbl,LV_ALIGN_CENTER,0,0);
@@ -6059,30 +6725,199 @@ static void open_editor(int h,int m,bool enabled,bool show_toggle)
   if (show_toggle) {
     lv_obj_t*tc=mkcont(TX,TW,VY+12,VH-24);
     se_onoff_lbl=lv_label_create(tc);
-    lv_obj_set_style_text_font(se_onoff_lbl,&lv_font_montserrat_16,0);
+    lv_obj_set_style_text_font(se_onoff_lbl,RF_16,0);
     lv_label_set_recolor(se_onoff_lbl,true);
     lv_obj_set_size(se_onoff_lbl,LV_SIZE_CONTENT,LV_SIZE_CONTENT);
     lv_obj_align(se_onoff_lbl,LV_ALIGN_CENTER,0,0);
     mkarr(TX,TW,VY-AH,LV_SYMBOL_UP);
     mkarr(TX,TW,VY+VH,LV_SYMBOL_DOWN);
-    se_zone(editor_cont,TX,28,TW,(VY+VH/2)-28,se_tog);
-    se_zone(editor_cont,TX,VY+VH/2,TW,172-(VY+VH/2)-18,se_tog);
+    se_zone_r(editor_cont,TX,28,TW,(VY+VH/2)-28,se_tog);
+    se_zone_r(editor_cont,TX,VY+VH/2,TW,172-(VY+VH/2)-18,se_tog);
   }
 
   mkarr(HX,HW,VY-AH,LV_SYMBOL_UP); mkarr(HX,HW,VY+VH,LV_SYMBOL_DOWN);
   mkarr(MX,MW,VY-AH,LV_SYMBOL_UP); mkarr(MX,MW,VY+VH,LV_SYMBOL_DOWN);
-  se_zone(editor_cont,HX,28,HW,(VY+VH/2)-28,se_h_up);
-  se_zone(editor_cont,HX,VY+VH/2,HW,172-(VY+VH/2)-18,se_h_dn);
-  se_zone(editor_cont,MX,28,MW,(VY+VH/2)-28,se_m_up);
-  se_zone(editor_cont,MX,VY+VH/2,MW,172-(VY+VH/2)-18,se_m_dn);
+  se_zone_r(editor_cont,HX,28,HW,(VY+VH/2)-28,se_h_up);
+  se_zone_r(editor_cont,HX,VY+VH/2,HW,172-(VY+VH/2)-18,se_h_dn);
+  se_zone_r(editor_cont,MX,28,MW,(VY+VH/2)-28,se_m_up);
+  se_zone_r(editor_cont,MX,VY+VH/2,MW,172-(VY+VH/2)-18,se_m_dn);
 
   lv_obj_t*hint=lv_label_create(editor_cont);
   lv_label_set_text(hint,"hold to save & exit");
   lv_obj_set_style_text_color(hint,lv_color_make(100,100,120),0);
   lv_obj_set_style_text_opa(hint,LV_OPA_60,0);
-  lv_obj_align(hint,LV_ALIGN_BOTTOM_MID,0,-4);
+#if BOARD_ROUND_UI
+  lv_obj_set_style_text_font(hint,RF_HINT,0);   // LCD keeps the theme default
+#endif
+  lv_obj_align(hint,LV_ALIGN_BOTTOM_MID,0,RYB(-4));
   se_refresh();
 }
+
+#if BOARD_ROUND_UI
+// ── Round timer editor (AMOLED) ──────────────────────────────────────────────
+//
+//                    ■  Timer
+//         ╭──────── seconds ring ─────────╮    drag round the rim: 0-59 s,
+//               00     05                      clockwise = more
+//              [01] : [30] : 45                hours and minutes are rollers:
+//               02     55                      slide them up and down
+//              hours  min   sec
+//                  ( Ready! )                  tap: Ready! / Not yet
+//              hold to save & exit
+//
+// Same state and exit as the LCD editor: edit_hour / edit_min / edit_sec /
+// edit_enabled, and a hold anywhere but on a control saves through
+// modal_longpress_cb() -> close_timer_editor(), which starts the countdown
+// when Ready!. Only the ring takes touches on the rim (ADV_HITTEST).
+static lv_obj_t *te_sec_lbl = nullptr;
+static lv_obj_t *te_tog_lbl = nullptr;
+static lv_obj_t *te_tog_btn = nullptr;
+
+static void te_refresh_toggle()
+{
+  if (!te_tog_lbl) return;
+  lv_label_set_text(te_tog_lbl, edit_enabled ? LV_SYMBOL_PLAY "  Ready!" : "Not yet");
+  lv_obj_set_style_bg_color(te_tog_btn,
+    edit_enabled ? lv_color_make(20, 110, 50) : lv_color_make(40, 44, 60), 0);
+}
+
+static void te_roller_cb(lv_event_t *e)
+{
+  lv_obj_t *r = (lv_obj_t *)lv_event_get_target(e);
+  const int v = (int)lv_roller_get_selected(r);
+  if ((intptr_t)lv_event_get_user_data(e) == 0) edit_hour = v; else edit_min = v;
+}
+
+static void te_sec_cb(lv_event_t *e)
+{
+  edit_sec = (int)lv_arc_get_value((lv_obj_t *)lv_event_get_target(e));
+  if (te_sec_lbl) lv_label_set_text_fmt(te_sec_lbl, "%02d", edit_sec);
+}
+
+static void te_tog_cb(lv_event_t * /*e*/)
+{
+  edit_enabled = !edit_enabled;
+  te_refresh_toggle();
+}
+
+static lv_obj_t *te_roller(const char *opts, int sel, int x, intptr_t which)
+{
+  lv_obj_t *r = lv_roller_create(editor_cont);
+  lv_roller_set_options(r, opts, LV_ROLLER_MODE_INFINITE);
+  lv_roller_set_visible_row_count(r, 3);
+  lv_roller_set_selected(r, sel, LV_ANIM_OFF);
+  lv_obj_set_width(r, 92);
+  lv_obj_align(r, LV_ALIGN_CENTER, x, -10);
+  lv_obj_set_style_text_font(r, &lv_font_montserrat_48, 0);
+  lv_obj_set_style_text_align(r, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_set_style_text_color(r, lv_color_make(80, 80, 100), 0);
+  lv_obj_set_style_bg_opa(r, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(r, 0, 0);
+  lv_obj_set_style_text_line_space(r, 6, 0);
+  lv_obj_set_style_bg_color(r, lv_color_make(26, 30, 48), LV_PART_SELECTED);
+  lv_obj_set_style_bg_opa(r, LV_OPA_COVER, LV_PART_SELECTED);
+  lv_obj_set_style_radius(r, 14, LV_PART_SELECTED);
+  lv_obj_set_style_text_color(r, lv_color_white(), LV_PART_SELECTED);
+  lv_obj_add_event_cb(r, te_roller_cb, LV_EVENT_VALUE_CHANGED, (void *)which);
+  lv_obj_add_event_cb(r, modal_longpress_cb, LV_EVENT_LONG_PRESSED, nullptr);
+  return r;
+}
+
+static void open_timer_editor_round()
+{
+  if (editor_cont) { lv_obj_delete(editor_cont); editor_cont=nullptr; }
+  se_hour_lbl=se_min_lbl=se_onoff_lbl=nullptr;
+  se_wifi_labels_reset();
+  edit_hour = cfg.timer_hours % 24; edit_min = cfg.timer_minutes % 60;
+  edit_enabled = false;                      // always opens on Not yet, as on the LCD
+
+  editor_cont=lv_obj_create(modal_cont);
+  lv_obj_set_size(editor_cont,DISP_H_RES,DISP_V_RES); lv_obj_set_pos(editor_cont,0,0);
+  lv_obj_set_style_bg_color(editor_cont,lv_color_black(),0);
+  lv_obj_set_style_bg_opa(editor_cont,LV_OPA_COVER,0);
+  lv_obj_set_style_border_width(editor_cont,0,0);
+  lv_obj_set_style_pad_all(editor_cont,0,0);
+  lv_obj_set_style_radius(editor_cont,0,0);
+  lv_obj_set_scrollable(editor_cont, false);
+  lv_obj_add_event_cb(editor_cont,modal_longpress_cb,LV_EVENT_LONG_PRESSED,nullptr);
+
+  // Seconds ring — the same 270° dial as the volume screen
+  lv_obj_t *arc = lv_arc_create(editor_cont);
+  lv_obj_set_size(arc, 440, 440);
+  lv_obj_center(arc);
+  lv_obj_set_adv_hittest(arc, true);
+  lv_arc_set_bg_angles(arc, 135, 45);
+  lv_arc_set_range(arc, 0, 59);
+  lv_arc_set_value(arc, edit_sec);
+  lv_obj_set_style_arc_width(arc, 22, LV_PART_MAIN);
+  lv_obj_set_style_arc_color(arc, lv_color_make(24, 36, 48), LV_PART_MAIN);
+  lv_obj_set_style_arc_width(arc, 22, LV_PART_INDICATOR);
+  lv_obj_set_style_arc_color(arc, lv_color_make(40, 170, 220), LV_PART_INDICATOR);
+  lv_obj_set_style_bg_color(arc, lv_color_make(140, 220, 255), LV_PART_KNOB);
+  lv_obj_set_style_pad_all(arc, 6, LV_PART_KNOB);
+  lv_obj_add_event_cb(arc, te_sec_cb, LV_EVENT_VALUE_CHANGED, nullptr);
+
+  lv_obj_t *title = lv_label_create(editor_cont);
+  lv_label_set_text(title, LV_SYMBOL_STOP "  Timer");
+  lv_obj_set_style_text_font(title, RF_14, 0);
+  lv_obj_set_style_text_color(title, lv_color_make(180,180,220), 0);
+  lv_obj_align(title, LV_ALIGN_CENTER, 0, -150);
+
+  // Rollers: "00\n01\n..." built once
+  static char hopts[24 * 3], mopts[60 * 3];
+  if (!hopts[0]) {
+    char *p = hopts;
+    for (int i = 0; i < 24; i++) p += sprintf(p, i ? "\n%02d" : "%02d", i);
+    p = mopts;
+    for (int i = 0; i < 60; i++) p += sprintf(p, i ? "\n%02d" : "%02d", i);
+  }
+  te_roller(hopts, edit_hour, -104, 0);
+  te_roller(mopts, edit_min,     0, 1);
+
+  for (int k = 0; k < 2; k++) {
+    lv_obj_t *c = lv_label_create(editor_cont);
+    lv_label_set_text(c, ":");
+    lv_obj_set_style_text_font(c, &lv_font_montserrat_48, 0);
+    lv_obj_set_style_text_color(c, lv_color_make(140,140,180), 0);
+    lv_obj_align(c, LV_ALIGN_CENTER, k ? 52 : -52, -14);
+  }
+
+  te_sec_lbl = lv_label_create(editor_cont);
+  lv_label_set_text_fmt(te_sec_lbl, "%02d", edit_sec);
+  lv_obj_set_style_text_font(te_sec_lbl, &lv_font_montserrat_48, 0);
+  lv_obj_set_style_text_color(te_sec_lbl, lv_color_make(140, 220, 255), 0);   // ring colour
+  lv_obj_align(te_sec_lbl, LV_ALIGN_CENTER, 104, -10);
+
+  static const char *CAP[3] = { "hours", "min", "sec" };
+  for (int k = 0; k < 3; k++) {
+    lv_obj_t *c = lv_label_create(editor_cont);
+    lv_label_set_text(c, CAP[k]);
+    lv_obj_set_style_text_font(c, RF_HINT, 0);
+    lv_obj_set_style_text_color(c, lv_color_make(110,110,130), 0);
+    lv_obj_align(c, LV_ALIGN_CENTER, -104 + k * 104, 86);
+  }
+
+  te_tog_btn = lv_obj_create(editor_cont);
+  lv_obj_set_size(te_tog_btn, 170, 52);
+  lv_obj_align(te_tog_btn, LV_ALIGN_CENTER, 0, 136);
+  lv_obj_set_style_radius(te_tog_btn, 26, 0);
+  lv_obj_set_style_border_width(te_tog_btn, 0, 0);
+  lv_obj_set_scrollable(te_tog_btn, false);
+  lv_obj_add_event_cb(te_tog_btn, te_tog_cb, LV_EVENT_CLICKED, nullptr);
+  lv_obj_add_event_cb(te_tog_btn, modal_longpress_cb, LV_EVENT_LONG_PRESSED, nullptr);
+  te_tog_lbl = lv_label_create(te_tog_btn);
+  lv_obj_set_style_text_font(te_tog_lbl, RF_14, 0);
+  lv_obj_set_style_text_color(te_tog_lbl, lv_color_white(), 0);
+  lv_obj_center(te_tog_lbl);
+  te_refresh_toggle();
+
+  lv_obj_t *hint = lv_label_create(editor_cont);
+  lv_label_set_text(hint, "hold to save & exit");
+  lv_obj_set_style_text_font(hint, RF_HINT, 0);
+  lv_obj_set_style_text_color(hint, lv_color_make(100,100,120), 0);
+  lv_obj_align(hint, LV_ALIGN_CENTER, 0, 186);
+}
+#endif  // BOARD_ROUND_UI
 
 // ── WiFi mode editor ─────────────────────────────────────────────────────────
 //  ┌─────────────────────────────────────────┐
@@ -6096,14 +6931,14 @@ static void open_editor(int h,int m,bool enabled,bool show_toggle)
 //  Nothing is applied until the commit, so browsing is free.
 static void open_wifi_editor()
 {
-  if (editor_cont) { lv_obj_del(editor_cont); editor_cont=nullptr; }
+  if (editor_cont) { lv_obj_delete(editor_cont); editor_cont=nullptr; }
   se_hour_lbl=se_min_lbl=se_onoff_lbl=nullptr;
   se_wifi_labels_reset();
   wifi_editor_sel = (cfg.wifi_mode > WCFG_OFF) ? WCFG_WIFI : cfg.wifi_mode;
 
   editor_cont=lv_obj_create(modal_cont);
-  lv_obj_set_size(editor_cont,320,172); lv_obj_set_pos(editor_cont,0,0);
-  lv_obj_set_style_bg_color(editor_cont,lv_color_make(8,12,28),0);
+  lv_obj_set_size(editor_cont,DISP_H_RES,DISP_V_RES); lv_obj_set_pos(editor_cont,0,0);
+  lv_obj_set_style_bg_color(editor_cont,RUI(lv_color_make(8,12,28),lv_color_black()),0);
   lv_obj_set_style_bg_opa(editor_cont,LV_OPA_COVER,0);
   lv_obj_set_style_border_width(editor_cont,0,0);
   lv_obj_set_style_pad_all(editor_cont,0,0);
@@ -6114,39 +6949,39 @@ static void open_wifi_editor()
   // Title
   lv_obj_t*title=lv_label_create(editor_cont);
   lv_label_set_text(title,LV_SYMBOL_WIFI "  WiFi mode");
-  lv_obj_set_style_text_font(title,&lv_font_montserrat_14,0);
+  lv_obj_set_style_text_font(title,RF_14,0);
   lv_obj_set_style_text_color(title,lv_color_make(180,180,220),0);
-  lv_obj_align(title,LV_ALIGN_TOP_MID,0,8);
+  lv_obj_align(title,LV_ALIGN_TOP_MID,0,RY(8));
 
   // Left / right arrows — same styling as the carousel arrows
   lv_obj_t*larr=lv_label_create(editor_cont);
   lv_label_set_text(larr,LV_SYMBOL_LEFT);
   lv_obj_set_style_text_font(larr,&lv_font_montserrat_48,0);
   lv_obj_set_style_text_color(larr,lv_color_make(80,100,180),0);
-  lv_obj_align(larr,LV_ALIGN_LEFT_MID,6,0);
+  lv_obj_align(larr,LV_ALIGN_LEFT_MID,RX(6),0);
 
   lv_obj_t*rarr=lv_label_create(editor_cont);
   lv_label_set_text(rarr,LV_SYMBOL_RIGHT);
   lv_obj_set_style_text_font(rarr,&lv_font_montserrat_48,0);
   lv_obj_set_style_text_color(rarr,lv_color_make(80,100,180),0);
-  lv_obj_align(rarr,LV_ALIGN_RIGHT_MID,-6,0);
+  lv_obj_align(rarr,LV_ALIGN_RIGHT_MID,RXR(-6),0);
 
   // Selected mode — big, colour-coded
   se_wifi_lbl=lv_label_create(editor_cont);
   lv_obj_set_style_text_font(se_wifi_lbl,&lv_font_montserrat_48,0);
-  lv_obj_align(se_wifi_lbl,LV_ALIGN_CENTER,0,-16);
+  lv_obj_align(se_wifi_lbl,LV_ALIGN_CENTER,0,RS(-16));
 
   // One-line explanation of the selected mode
   se_wifi_desc=lv_label_create(editor_cont);
-  lv_obj_set_style_text_font(se_wifi_desc,&lv_font_montserrat_14,0);
+  lv_obj_set_style_text_font(se_wifi_desc,RF_14,0);
   lv_obj_set_style_text_color(se_wifi_desc,lv_color_make(160,160,180),0);
-  lv_obj_align(se_wifi_desc,LV_ALIGN_CENTER,0,22);
+  lv_obj_align(se_wifi_desc,LV_ALIGN_CENTER,0,RS(22));
 
   // Three position dots — same glyphs and font as the carousel row
   for (int i=0;i<3;i++) {
     se_wifi_dot[i]=lv_label_create(editor_cont);
-    lv_obj_set_style_text_font(se_wifi_dot[i],&dejavu_mono_14,0);
-    lv_obj_set_pos(se_wifi_dot[i],144+i*14,128);
+    lv_obj_set_style_text_font(se_wifi_dot[i],RF_MONO14,0);
+    lv_obj_set_pos(se_wifi_dot[i],RX(144+i*14),RY(128));
   }
 
   // Touch zones, derived from the drawn geometry so they cannot drift:
@@ -6157,14 +6992,17 @@ static void open_wifi_editor()
   //   and every "hold to save" would nudge the selection one step first.
   const int WZ_TOP=30, WZ_BOT=150;   // vertical span of both zones
   const int WZ_L=96,   WZ_R=224;     // neutral centre, wider than the "WiFi" label
-  se_zone(editor_cont,0,   WZ_TOP,WZ_L,     WZ_BOT-WZ_TOP,se_wifi_prev);
-  se_zone(editor_cont,WZ_R,WZ_TOP,320-WZ_R, WZ_BOT-WZ_TOP,se_wifi_next);
+  se_zone_r(editor_cont,0,   WZ_TOP,WZ_L,     WZ_BOT-WZ_TOP,se_wifi_prev);
+  se_zone_r(editor_cont,WZ_R,WZ_TOP,320-WZ_R, WZ_BOT-WZ_TOP,se_wifi_next);
 
   lv_obj_t*hint=lv_label_create(editor_cont);
   lv_label_set_text(hint,"hold to save & exit");
   lv_obj_set_style_text_color(hint,lv_color_make(100,100,120),0);
   lv_obj_set_style_text_opa(hint,LV_OPA_60,0);
-  lv_obj_align(hint,LV_ALIGN_BOTTOM_MID,0,-4);
+#if BOARD_ROUND_UI
+  lv_obj_set_style_text_font(hint,RF_HINT,0);   // LCD keeps the theme default
+#endif
+  lv_obj_align(hint,LV_ALIGN_BOTTOM_MID,0,RYB(-4));
   wifi_editor_refresh();
 }
 
@@ -6191,6 +7029,7 @@ static void close_clock_editor()
 static void close_timer_editor()
 {
   cfg.timer_hours=edit_hour; cfg.timer_minutes=edit_min;
+  cfg.timer_seconds=edit_sec;   // the LCD editor leaves it as it was (see carousel_open_item)
   save_config();
   if (edit_enabled) {
     timer_start_countdown();  // Ready! — start the countdown
@@ -6232,11 +7071,14 @@ static void close_wifi_editor()
 // ── Modal close ───────────────────────────────────────────────────────────────
 static void modal_close()
 {
+#if BOARD_HAS_QUICK_SETTINGS
+  modal_from_qs = false;
+#endif
   se_hour_lbl=se_min_lbl=se_onoff_lbl=nullptr;
   se_day_lbl=se_mon_lbl=se_yr_lbl=nullptr;
   se_wifi_labels_reset();
   editor_cont=nullptr;
-  if (modal_cont) { lv_obj_del(modal_cont); modal_cont=nullptr; alarm_cont=nullptr; }
+  if (modal_cont) { lv_obj_delete(modal_cont); modal_cont=nullptr; alarm_cont=nullptr; }
 }
 
 // ── Long-press: save and exit all the way to the clock view ──────────────────
@@ -6247,31 +7089,49 @@ static void modal_close()
 static void modal_longpress_cb(lv_event_t *e)
 {
   if (lv_event_get_code(e)!=LV_EVENT_LONG_PRESSED) return;
-  lv_indev_wait_release(lv_indev_get_act());
-  if (!editor_cont) { modal_close(); return; }
-  switch (carousel_idx) {
-    case 0: close_clock_editor(); break;
-    case 1: close_timer_editor(); break;
-    case 2: close_alarm_editor(); break;
-    case 3: close_wifi_editor();  break;
-    default: break;
+  lv_indev_wait_release(lv_indev_active());
+#if BOARD_HAS_QUICK_SETTINGS
+  const bool back_to_qs = modal_from_qs;
+  modal_from_qs = false;
+#endif
+  if (editor_cont) {
+    switch (carousel_idx) {
+      case 0: close_clock_editor(); break;
+      case 1: close_timer_editor(); break;
+      case 2: close_alarm_editor(); break;
+      case 3: close_wifi_editor();  break;
+      default: break;
+    }
   }
   modal_close();
+#if BOARD_HAS_QUICK_SETTINGS
+  if (back_to_qs) lv_async_call(qs_menu_open_async, nullptr);
+#endif
 }
 
 // ── Carousel tap: enter the selected item ────────────────────────────────────
-static void carousel_tap_cb(lv_event_t *e)
+static void carousel_open_item()
 {
-  if (lv_event_get_code(e)!=LV_EVENT_CLICKED) return;
   switch (carousel_idx) {
     case 0: open_clock_editor(); break;
     case 1: // Timer — always open with Not yet
+      edit_sec = cfg.timer_seconds;
+#if BOARD_ROUND_UI
+      open_timer_editor_round(); break;
+#else
       open_editor(cfg.timer_hours,cfg.timer_minutes,false,true); break;
+#endif
     case 2: // Alarm
       open_editor(cfg.alarm_hour,cfg.alarm_minute,cfg.alarm_enabled,true); break;
     case 3: // WiFi — sub-screen: arrows select, long-press applies
       open_wifi_editor(); break;
   }
+}
+
+static void carousel_tap_cb(lv_event_t *e)
+{
+  if (lv_event_get_code(e)!=LV_EVENT_CLICKED) return;
+  carousel_open_item();
 }
 
 // ── Left/right navigation ────────────────────────────────────────────────────
@@ -6283,7 +7143,7 @@ static void carousel_right_cb(lv_event_t*e)
 // ── Rebuild carousel view ─────────────────────────────────────────────────────
 static void carousel_build()
 {
-  if (editor_cont) { lv_obj_del(editor_cont); editor_cont=nullptr; }
+  if (editor_cont) { lv_obj_delete(editor_cont); editor_cont=nullptr; }
   se_hour_lbl=se_min_lbl=se_onoff_lbl=nullptr;
   se_day_lbl=se_mon_lbl=se_yr_lbl=nullptr;
   se_wifi_labels_reset();
@@ -6315,16 +7175,16 @@ static void carousel_build()
   lv_label_set_text(larr,LV_SYMBOL_LEFT);
   lv_obj_set_style_text_font(larr,&lv_font_montserrat_48,0);
   lv_obj_set_style_text_color(larr,lv_color_make(80,100,180),0);
-  lv_obj_align(larr,LV_ALIGN_LEFT_MID,6,0);
-  se_zone(modal_cont,0,0,60,172,carousel_left_cb);
+  lv_obj_align(larr,LV_ALIGN_LEFT_MID,RX(6),0);
+  se_zone_r(modal_cont,0,0,60,172,carousel_left_cb);
 
   // Right arrow + zone
   lv_obj_t*rarr=lv_label_create(modal_cont);
   lv_label_set_text(rarr,LV_SYMBOL_RIGHT);
   lv_obj_set_style_text_font(rarr,&lv_font_montserrat_48,0);
   lv_obj_set_style_text_color(rarr,lv_color_make(80,100,180),0);
-  lv_obj_align(rarr,LV_ALIGN_RIGHT_MID,-6,0);
-  se_zone(modal_cont,260,0,60,172,carousel_right_cb);
+  lv_obj_align(rarr,LV_ALIGN_RIGHT_MID,RXR(-6),0);
+  se_zone_r(modal_cont,260,0,60,172,carousel_right_cb);
 
   // Icon
   lv_obj_t*icon=lv_label_create(modal_cont);
@@ -6332,22 +7192,22 @@ static void carousel_build()
   lv_obj_set_style_text_font(icon,&lv_font_montserrat_48,0);
   lv_obj_set_style_text_color(icon,
     carousel_idx==3?wifi_mode_col:lv_color_make(120,200,255),0);
-  lv_obj_align(icon,LV_ALIGN_CENTER,0,-28);
+  lv_obj_align(icon,LV_ALIGN_CENTER,0,RS(-28));
 
   // Name
   lv_obj_t*name_lbl=lv_label_create(modal_cont);
   lv_label_set_text(name_lbl,items[carousel_idx].name);
-  lv_obj_set_style_text_font(name_lbl,&lv_font_montserrat_16,0);
+  lv_obj_set_style_text_font(name_lbl,RF_16,0);
   lv_obj_set_style_text_color(name_lbl,lv_color_white(),0);
-  lv_obj_align(name_lbl,LV_ALIGN_CENTER,0,18);
+  lv_obj_align(name_lbl,LV_ALIGN_CENTER,0,RS(18));
 
   // Description
   lv_obj_t*desc_lbl=lv_label_create(modal_cont);
   lv_label_set_text(desc_lbl,desc);
-  lv_obj_set_style_text_font(desc_lbl,&lv_font_montserrat_14,0);
+  lv_obj_set_style_text_font(desc_lbl,RF_14,0);
   lv_obj_set_style_text_color(desc_lbl,
     carousel_idx==3?wifi_mode_col:lv_color_make(160,160,180),0);
-  lv_obj_align(desc_lbl,LV_ALIGN_CENTER,0,40);
+  lv_obj_align(desc_lbl,LV_ALIGN_CENTER,0,RS(40));
 
   // // Fade the centre content in on every ◀/▶ navigation — same se_flash() the
   // // WiFi mode editor uses on selection change. Arrows and dots stay static.
@@ -6358,7 +7218,7 @@ static void carousel_build()
   // LONG_PRESSED, so the editor never opens immediately before closing.
   {
     lv_obj_t *z = lv_obj_create(modal_cont);
-    lv_obj_set_size(z,200,172); lv_obj_set_pos(z,60,0);
+    lv_obj_set_size(z,RS(200),RS(172)); lv_obj_set_pos(z,RX(60),RY(0));
     lv_obj_set_style_bg_opa(z,LV_OPA_TRANSP,0);
     lv_obj_set_style_border_width(z,0,0); lv_obj_set_style_pad_all(z,0,0);
     lv_obj_set_style_radius(z,0,0); lv_obj_set_style_shadow_width(z,0,0);
@@ -6372,17 +7232,17 @@ static void carousel_build()
   lv_label_set_text(hint,"tap in or hold to exit");
   lv_obj_set_style_text_color(hint,lv_color_make(80,80,100),0);
   lv_obj_set_style_text_opa(hint,LV_OPA_60,0);
-  lv_obj_set_style_text_font(hint,&dejavu_mono_14,0);
-  lv_obj_align(hint,LV_ALIGN_BOTTOM_MID,0,-18);  // above the dots
+  lv_obj_set_style_text_font(hint,RF_MONOHINT,0);
+  lv_obj_align(hint,LV_ALIGN_BOTTOM_MID,0,RYB(-18));  // above the dots
 
   // Position dots — bottom row
   for (int i=0;i<4;i++) {
     lv_obj_t*dot=lv_label_create(modal_cont);
-    lv_obj_set_style_text_font(dot, &dejavu_mono_14, 0);
+    lv_obj_set_style_text_font(dot, RF_MONO14, 0);
     lv_label_set_text(dot, i==carousel_idx ? "\xe2\x97\x8f" : "\xe2\x97\x8b"); // "●" : "○"
     lv_obj_set_style_text_color(dot,
       i==carousel_idx?lv_color_white():lv_color_make(80,80,100),0);
-    lv_obj_set_pos(dot,137+i*14,156);
+    lv_obj_set_pos(dot,RX(137+i*14),RY(156));
   }
 }
 
@@ -6392,10 +7252,15 @@ static void show_carousel(void)
   if (modal_cont || overlay_cont) return;
   carousel_idx=0;  // always start at CLOCK
 
-  modal_cont=lv_obj_create(lv_scr_act());
+  // Round layout: on the real screen (the whole panel), true black, 24 px
+  // default text for the unstyled arrows. Same object as before on the LCDs.
+  modal_cont=lv_obj_create(lv_screen_active());
   lv_obj_set_size(modal_cont,LV_PCT(100),LV_PCT(100));
   lv_obj_align(modal_cont,LV_ALIGN_CENTER,0,0);
-  lv_obj_set_style_bg_color(modal_cont,lv_color_make(8,12,28),0);
+  lv_obj_set_style_bg_color(modal_cont,RUI(lv_color_make(8,12,28),lv_color_black()),0);
+#if BOARD_ROUND_UI
+  lv_obj_set_style_text_font(modal_cont,&lv_font_montserrat_24,0);
+#endif
   lv_obj_set_style_bg_opa(modal_cont,LV_OPA_COVER,0);
   lv_obj_set_style_border_width(modal_cont,0,0);
   lv_obj_set_style_pad_all(modal_cont,0,0);
@@ -6428,15 +7293,17 @@ static void update_home_bell()
 // One-shot callback: fired 2.5 s after boot to switch Hello → clock
 static void clock_face_show(lv_timer_t *t)
 {
-  lv_timer_del(t);
+  lv_timer_delete(t);
 
   if (home_hello_lbl) {
     lv_obj_set_hidden(home_hello_lbl, true);
     home_hello_lbl = nullptr;
   }
 
-  // Large HH:mm label — populate from RTC immediately when waking from sleep
-  home_time_lbl = lv_label_create(lv_scr_act());
+  // Large HH:mm label — populate from RTC immediately when waking from sleep.
+  // The home screen lives on the real screen (lv_screen_active(): the same
+  // object as ui_parent() on the LCD boards, the whole round panel on the AMOLED).
+  home_time_lbl = lv_label_create(lv_screen_active());
   if (boot_from_sleep) {
     time_t rtc_now = time(nullptr);
     struct tm rtc_tm; localtime_r(&rtc_now, &rtc_tm);
@@ -6446,24 +7313,31 @@ static void clock_face_show(lv_timer_t *t)
   } else {
     lv_label_set_text(home_time_lbl, "--:--");  // cold boot: wait for NTP
   }
-  lv_obj_set_style_text_font(home_time_lbl, &montserrat_96, 0);
+  lv_obj_set_style_text_font(home_time_lbl, RUI(&montserrat_96, &montserrat_136), 0);
   lv_obj_set_style_text_color(home_time_lbl, lv_color_white(), 0);
   lv_obj_set_style_text_letter_space(home_time_lbl, 4, 0);
   lv_obj_align(home_time_lbl, LV_ALIGN_CENTER, 0, 0);
 
   // ── Timer label (bottom-left, hidden when timer not running) ─────────────
-  home_timer_lbl=lv_label_create(lv_scr_act());
+  // Round panel: below the digits, centred, where the circle is still wide.
+  home_timer_lbl=lv_label_create(lv_screen_active());
   lv_label_set_text(home_timer_lbl,"");
-  lv_obj_set_style_text_font(home_timer_lbl,&lv_font_montserrat_14,0);
+  lv_obj_set_style_text_font(home_timer_lbl,RUI(&lv_font_montserrat_14,&lv_font_montserrat_24),0);
   lv_obj_set_style_text_color(home_timer_lbl,lv_color_make(100,200,255),0);
-  lv_obj_align(home_timer_lbl,LV_ALIGN_BOTTOM_LEFT,8,-4);
+  lv_obj_align(home_timer_lbl,RUI(LV_ALIGN_BOTTOM_LEFT,LV_ALIGN_CENTER),RUI(8,0),RUI(-4,110));
   if (!timer_running) lv_obj_set_hidden(home_timer_lbl, true);
 
   // ── Bell icon (bottom-right, shown only when alarm is enabled) ──────────
-  home_bell_lbl = lv_label_create(lv_scr_act());
+  // Round panel: above the digits, centred.
+  home_bell_lbl = lv_label_create(lv_screen_active());
   lv_obj_set_style_text_color(home_bell_lbl, lv_color_make(255, 220, 60), 0);
   lv_obj_set_style_text_opa(home_bell_lbl, LV_OPA_70, 0);
+#if BOARD_ROUND_UI
+  lv_obj_set_style_text_font(home_bell_lbl, &lv_font_montserrat_24, 0);
+  lv_obj_align(home_bell_lbl, LV_ALIGN_CENTER, 0, -110);
+#else
   lv_obj_align(home_bell_lbl, LV_ALIGN_BOTTOM_RIGHT, -8, -4);
+#endif
   update_home_bell();  // set text + hidden state from cfg
 
   // The touch zones are live during the splash, so a screen (e.g. the smile
@@ -6545,7 +7419,7 @@ static void hb_tick_cb(lv_timer_t *t)
     bool all_done = (hb_seq_total > 0 && hb_seq_done >= hb_seq_total);
     if (all_done) {
       // All requested repetitions finished — same teardown path as buzzer_stop()
-      lv_timer_del(t);
+      lv_timer_delete(t);
       buzzer_timer  = nullptr;
       BOARD_BUZZER_WRITE(0);
       BOARD_BUZZER_FREQ(2000); // restore alarm freq
@@ -6594,7 +7468,7 @@ static void buzzer_start_birthday(int sequences)
 }
 
 // ── Christmas tunes (non-blocking, LVGL-timer-driven) ────────────────────────
-// Played in December instead of the standard beep pattern (birthdays still win).
+// Played 7-26 December instead of the standard beep pattern (birthdays still win).
 // One tune is picked at random per pass, never the same one twice in a row, so
 // an alarm with several beep sequences — or "until touch" — keeps changing.
 //   0 Jingle Bells · 1 We Wish You a Merry Christmas · 2 Deck the Halls
@@ -6672,7 +7546,9 @@ static bool xm_gap_phase = false; // true while the post-note silence is running
 static int  xm_seq_total = 0;     // 0 = repeat until buzzer_stop() (touch to dismiss)
 static int  xm_seq_done  = 0;
 
-// Random tune, never the one that just played.
+// Random tune, never the one that just played. (Only used for the passes after
+// the first one — every alarm/timer starts with Jingle Bells, see
+// buzzer_start_christmas().)
 static int xm_pick_tune()
 {
   int idx = (int)(esp_random() % XM_TUNE_COUNT);
@@ -6700,7 +7576,7 @@ static void xm_tick_cb(lv_timer_t *t)
 
     if (xm_seq_total > 0 && xm_seq_done >= xm_seq_total) {
       // Same teardown path as the birthday melody / buzzer_stop()
-      lv_timer_del(t);
+      lv_timer_delete(t);
       buzzer_timer  = nullptr;
       BOARD_BUZZER_WRITE(0);
       BOARD_BUZZER_FREQ(2000); // restore alarm freq
@@ -6739,13 +7615,16 @@ static void xm_tick_cb(lv_timer_t *t)
 
 static void buzzer_start_christmas(int sequences)
 {
-  // Plays random Christmas tunes `sequences` times (0 = until touch).
+  // Plays Christmas tunes `sequences` times (0 = until touch). The first pass is
+  // always Jingle Bells; every later pass is a random different tune.
   if (buzzer_active) buzzer_stop();
   xm_seq_total = sequences;
   xm_seq_done  = 0;
   xm_pos       = 0;
   xm_gap_phase = false;
-  xm_tune      = xm_pick_tune();
+  xm_tune      = 0;                 // index 0 = XM_JINGLE
+  xm_last      = xm_tune;           // so the next random pick can't repeat it
+  Serial.printf("[BUZZ] Christmas tune: %s\n", XM_NAMES[xm_tune]);
   buzzer_active = true;
   // buzzer_fade_after must already be set by the caller (same as normal alarm)
   buzzer_timer = lv_timer_create(xm_tick_cb, 1, nullptr); // fires immediately
@@ -6835,7 +7714,7 @@ static lv_timer_t *tune_timer = nullptr;
 
 static void tune_stop()
 {
-  if (tune_timer) { lv_timer_del(tune_timer); tune_timer = nullptr; }
+  if (tune_timer) { lv_timer_delete(tune_timer); tune_timer = nullptr; }
   tune_notes = nullptr;
   tune_total = 0;
   tune_step  = 0;
@@ -6906,8 +7785,10 @@ static void menu_tone_hi()   { menu_tone(NOTE_HI, 80); }
 // apps_cont declared globally above wifi_poll_cb
 static int         apps_idx       = 0;   // 0=RPS 1=Dice 2=Coin 3=Metro 4=Tennis 5=Rain
                                          // 6=Snake 7=Bingo 8=ToneQuest 9=Fighter Jet
-                                         // 10=Sound
-#define APPS_COUNT 11
+                                         // 10=Math. Right?  11=Sound (kept last)
+#define APPS_COUNT 12
+#define APP_IDX_MATH   10
+#define APP_IDX_SOUND  11
 
 // ── Gyro-dependent apps ──────────────────────────────────────────────────────
 // Tennis Letters (4), Letters Rain (5), Snake Letters (6) and Fighter Jet (9)
@@ -6920,6 +7801,8 @@ static int         apps_idx       = 0;   // 0=RPS 1=Dice 2=Coin 3=Metro 4=Tennis
 //   Bingo (7)          — bn_tap_cb calls numbers on tap; tilt is the alternate.
 //   Fighter Jet (9)    — IS hidden: it steers by tilt (C6) or joystick (S3) and
 //                        has no touch fallback, so it needs a steering device.
+//   Math. Right? (10)  — tilt or joystick is an extra; left/right swipes answer
+//                        on every board, so it never needs hiding.
 //   ToneQuest (8)      — the only app that swaps input method rather than
 //                        hiding. With an IMU the ball is a bubble level; with
 //                        none it takes four-way swipes instead, which answer a
@@ -6981,6 +7864,8 @@ static void tq_game_start(void);
 static void tq_stop(void);
 static void fj_game_start(void);
 static void fj_stop(void);
+static void mr_game_start(void);
+static void mr_stop(void);
 
 // ── Math problem generator ────────────────────────────────────────────────────
 static void math_generate(char *buf, int blen, int opts[4])
@@ -7016,19 +7901,19 @@ static void math_generate(char *buf, int blen, int opts[4])
 
 static void math_close_overlay()
 {
-  if (tilt_timer) { lv_timer_del(tilt_timer); tilt_timer = nullptr; }
+  if (tilt_timer) { lv_timer_delete(tilt_timer); tilt_timer = nullptr; }
   emotion_tilt_active = false; emotion_current_gif = nullptr;
 #if BOARD_HAS_USB_HID
   hid_jiggle_stop();
 #endif
   buzzer_stop();
-  if (overlay_cont) { lv_obj_del(overlay_cont); overlay_cont = nullptr; }
+  if (overlay_cont) { lv_obj_delete(overlay_cont); overlay_cont = nullptr; }
 }
 
 static void math_fail_cb(lv_timer_t *t)
 {
-  lv_timer_del(t); math_fail_tmr = nullptr;
-  if (math_cont) { lv_obj_del(math_cont); math_cont = nullptr; }
+  lv_timer_delete(t); math_fail_tmr = nullptr;
+  if (math_cont) { lv_obj_delete(math_cont); math_cont = nullptr; }
   math_close_overlay();
 }
 
@@ -7036,7 +7921,7 @@ static void math_btn_cb(lv_event_t *e)
 {
   if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
   int chosen = (int)(intptr_t)lv_event_get_user_data(e);
-  if (math_cont) { lv_obj_del(math_cont); math_cont = nullptr; }
+  if (math_cont) { lv_obj_delete(math_cont); math_cont = nullptr; }
 
   if (chosen == math_answer) {
     tune_play_success();
@@ -7045,8 +7930,8 @@ static void math_btn_cb(lv_event_t *e)
   } else {
     tune_play_failure();
     // Wrong: show big white X for 3 s, then return to clock
-    math_cont = lv_obj_create(lv_scr_act());
-    lv_obj_set_size(math_cont, 320, 172);
+    math_cont = lv_obj_create(lv_screen_active());   // round: whole panel
+    lv_obj_set_size(math_cont, DISP_H_RES, DISP_V_RES);
     lv_obj_align(math_cont, LV_ALIGN_CENTER, 0, 0);
     lv_obj_set_style_bg_color(math_cont, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(math_cont, LV_OPA_COVER, 0);
@@ -7068,49 +7953,52 @@ static void show_math_challenge()
   if (math_cont) return;
   // Kill the GIF decoder immediately — it keeps running behind math_cont
   // and causes 200-300ms lag on every button tap.
-  if (tilt_timer) { lv_timer_del(tilt_timer); tilt_timer = nullptr; }
+  if (tilt_timer) { lv_timer_delete(tilt_timer); tilt_timer = nullptr; }
   emotion_tilt_active = false; emotion_current_gif = nullptr;
 #if BOARD_HAS_USB_HID
   hid_jiggle_stop();   // entering the math gateway stops the mouse jiggler
 #endif
-  if (overlay_cont) { lv_obj_del(overlay_cont); overlay_cont = nullptr; }
+  if (overlay_cont) { lv_obj_delete(overlay_cont); overlay_cont = nullptr; }
   char prob[32]; int opts[4];
   math_generate(prob, sizeof(prob), opts);
 
-  math_cont = lv_obj_create(lv_scr_act());
-  lv_obj_set_size(math_cont, 310, 162);
+  // Round board: the whole panel (true black, no frame); the 310x162 card's
+  // contents are placed in its design coordinates — the card sits 5 px in
+  // from each edge of the 320x172 screen — and mapped onto the circle.
+  math_cont = lv_obj_create(lv_screen_active());
+  lv_obj_set_size(math_cont, RUI(310, DISP_H_RES), RUI(162, DISP_V_RES));
   lv_obj_align(math_cont, LV_ALIGN_CENTER, 0, 0);
-  lv_obj_set_style_bg_color(math_cont, lv_color_make(6, 6, 28), 0);
+  lv_obj_set_style_bg_color(math_cont, RUI(lv_color_make(6, 6, 28), lv_color_black()), 0);
   lv_obj_set_style_bg_opa(math_cont, LV_OPA_COVER, 0);
   lv_obj_set_style_border_color(math_cont, lv_color_make(60, 80, 220), 0);
-  lv_obj_set_style_border_width(math_cont, 2, 0);
+  lv_obj_set_style_border_width(math_cont, RUI(2, 0), 0);
   lv_obj_set_style_radius(math_cont, 6, 0);
   lv_obj_set_style_pad_all(math_cont, 0, 0);
   lv_obj_set_scrollable(math_cont, false);
 
   lv_obj_t *title = lv_label_create(math_cont);
   lv_label_set_text(title, "Solve to enter:");
-  lv_obj_set_style_text_font(title, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_text_font(title, RF_14, 0);
   lv_obj_set_style_text_color(title, lv_color_make(140, 140, 210), 0);
-  lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 8);
+  lv_obj_align(title, LV_ALIGN_TOP_MID, 0, RUI(8, RY(5 + 8)));
 
   lv_obj_t *prob_lbl = lv_label_create(math_cont);
   lv_label_set_text(prob_lbl, prob);
   lv_obj_set_style_text_font(prob_lbl, &lv_font_montserrat_48, 0);
   lv_obj_set_style_text_color(prob_lbl, lv_color_white(), 0);
-  lv_obj_align(prob_lbl, LV_ALIGN_CENTER, 0, -18);
+  lv_obj_align(prob_lbl, LV_ALIGN_CENTER, 0, RS(-18));
 
   for (int i = 0; i < 4; i++) {
-    lv_obj_t *btn = lv_btn_create(math_cont);
-    lv_obj_set_size(btn, 60, 32);
-    lv_obj_set_pos(btn, 20 + i * 68, 120);
+    lv_obj_t *btn = lv_button_create(math_cont);
+    lv_obj_set_size(btn, RS(60), RS(32));
+    lv_obj_set_pos(btn, RUI(20 + i * 68, RX(5 + 20 + i * 68)), RUI(120, RY(5 + 120)));
     lv_obj_set_style_bg_color(btn, lv_color_make(30, 50, 160), 0);
     lv_obj_set_style_radius(btn, 4, 0);
     lv_obj_add_event_cb(btn, math_btn_cb, LV_EVENT_CLICKED, (void*)(intptr_t)opts[i]);
     lv_obj_t *lbl = lv_label_create(btn);
     char ns[8]; snprintf(ns, sizeof(ns), "%d", opts[i]);
     lv_label_set_text(lbl, ns);
-    lv_obj_set_style_text_font(lbl, &dejavu_mono_14, 0);
+    lv_obj_set_style_text_font(lbl, RF_MONO14, 0);
     lv_obj_center(lbl);
   }
 }
@@ -7121,22 +8009,98 @@ static void apps_gif_longpress_cb(lv_event_t *e)
   // LONG_PRESSED still fires on a slow swipe (see SWIPE INPUT, point 2): the
   // jiggler overlay's left/right swipe switches mouse <-> joystick, and must not
   // also open the math gate. gesture_dir is set the moment a gesture is seen.
-  if (lv_indev_get_gesture_dir(lv_indev_get_act()) != LV_DIR_NONE) return;
-  lv_indev_wait_release(lv_indev_get_act());
+  if (lv_indev_get_gesture_dir(lv_indev_active()) != LV_DIR_NONE) return;
+  lv_indev_wait_release(lv_indev_active());
   show_math_challenge();
+}
+
+// ── Apps container placement (round UI) ──────────────────────────────────────
+// apps_cont hosts both the apps carousel and, after a tap, the game itself.
+// The carousel has a round layout; the games are still 320x172 screens. So on
+// the round board apps_cont moves between the two: the real screen, full
+// panel, while the carousel shows; the legacy stage, 320x172, while a game
+// runs. lv_obj_set_parent() keeps the object (and the long-press handler
+// registered on it in show_apps()), so nothing else notices. LCD: no-op.
+// Round board: the 320x172 legacy games are shown scaled up as far as they go
+// while the whole rectangle, corners included, stays inside the circle. The
+// half-diagonal is sqrt(160^2 + 86^2) = 181.7 px; scaled 322/256 = 1.258 it is
+// 228.5 px, ~4.5 px inside the 233 px radius, so the corners clear the edge
+// of the glass. The result is 402x216, same aspect, centred. LVGL renders a scaled
+// object through a transformed layer (in PSRAM here) and maps touches back
+// through the inverse transform, so the games' own coordinates and hit areas
+// are unchanged. Only while a game is on the stage; everything else that uses
+// the legacy stage keeps 1:1.
+#define LEGACY_GAME_SCALE  322
+static void legacy_stage_scale(bool on)
+{
+#if BOARD_ROUND_UI
+  lv_obj_t *st = legacy_parent();
+  lv_obj_set_style_transform_pivot_x(st, UI_H_RES / 2, 0);
+  lv_obj_set_style_transform_pivot_y(st, UI_V_RES / 2, 0);
+  lv_obj_set_style_transform_scale(st, on ? LEGACY_GAME_SCALE : LV_SCALE_NONE, 0);
+#else
+  (void)on;
+#endif
+}
+
+static bool app_is_round_native(int idx)
+{
+#if BOARD_ROUND_UI
+  return idx == 3 || idx == 8 || idx == 9;   // Metronome, ToneQuest, Fighter Jet
+#else
+  (void)idx;
+  return false;
+#endif
+}
+
+static void apps_place(bool carousel)
+{
+#if BOARD_ROUND_UI
+  if (!apps_cont) return;
+  if (carousel) {
+    legacy_stage_scale(false);
+    lv_obj_set_parent(apps_cont, lv_screen_active());
+    lv_obj_set_size(apps_cont, DISP_H_RES, DISP_V_RES);
+    lv_obj_set_pos(apps_cont, 0, 0);
+    lv_obj_move_foreground(apps_cont);
+  } else {
+    lv_obj_set_parent(apps_cont, ui_parent());   // the legacy stage
+    lv_obj_set_size(apps_cont, UI_H_RES, UI_V_RES);
+    lv_obj_set_pos(apps_cont, 0, 0);
+    legacy_stage_scale(true);
+  }
+#else
+  (void)carousel;
+#endif
 }
 
 // ── Apps lifecycle ────────────────────────────────────────────────────────────
 static void app_anim_stop()
 {
-  if (app_anim_timer) { lv_timer_del(app_anim_timer); app_anim_timer = nullptr; }
+  if (app_anim_timer) { lv_timer_delete(app_anim_timer); app_anim_timer = nullptr; }
   app_anim_lbl = nullptr;
   app_anim_num = nullptr;
   app_anim_step = 0;
 }
 
+// Set when a game was started from the quick-settings menu (AMOLED: BOOT hold
+// -> Metronome) rather than from the apps carousel; its hold-to-exit then
+// goes back to that menu instead of to the carousel.
+static bool apps_from_qs = false;
+static bool apps_from_sc = false;   // opened by a button shortcut: hold-to-exit goes home
+#if BOARD_HAS_QUICK_SETTINGS
+static void qs_menu_open();
+static void apps_back_to_qs_async(void * /*unused*/)
+{
+  apps_close();
+  qs_menu_open();
+}
+#endif
+
 static void apps_close()
 {
+  apps_from_qs = false;
+  apps_from_sc = false;
   app_anim_stop();
   app_gyro_stop();
   metro_stop();
@@ -7146,14 +8110,16 @@ static void apps_close()
   bn_stop();
   tq_stop();
   fj_stop();
-  if (apps_cont) { lv_obj_del(apps_cont); apps_cont = nullptr; }
+  mr_stop();
+  if (apps_cont) { lv_obj_delete(apps_cont); apps_cont = nullptr; }
+  legacy_stage_scale(false);
   app_subphase = 0;
 }
 
 static void apps_longpress_cb(lv_event_t *e)
 {
   if (lv_event_get_code(e) != LV_EVENT_LONG_PRESSED) return;
-  lv_indev_wait_release(lv_indev_get_act());
+  lv_indev_wait_release(lv_indev_active());
   if (app_subphase > 0) {
     metro_stop();
     app_anim_stop();
@@ -7164,7 +8130,20 @@ static void apps_longpress_cb(lv_event_t *e)
     bn_stop();
     tq_stop();
     fj_stop();
+    mr_stop();
     app_subphase = 0;
+#if BOARD_HAS_QUICK_SETTINGS
+    if (apps_from_qs) {
+      // Back where it was opened from. Deferred: this runs inside an event of
+      // an object that apps_close() deletes.
+      lv_async_call(apps_back_to_qs_async, nullptr);
+      return;
+    }
+    if (apps_from_sc) {
+      lv_async_call([](void *) { apps_close(); }, nullptr);
+      return;
+    }
+#endif
     apps_carousel_build();
   } else {
     apps_close();
@@ -7194,7 +8173,7 @@ static const char *dice_art_roll(int n)
 {
   switch (n) {
     case 1: return
-      "    ______    \n"
+      "   ______     \n"
       "  /\\     \\  \n"
       " /o \\  o  \\ \n"
       "/   o\\_____\\\n"
@@ -7202,7 +8181,7 @@ static const char *dice_art_roll(int n)
       " \\ o/  o  /  \n"
       "  \\/____o/   ";
     case 2: return
-      "    ______    \n"
+      "   ______     \n"
       "  /\\     \\  \n"
       " /  \\  o  \\ \n"
       "/ o  \\_____\\\n"
@@ -7217,7 +8196,7 @@ static const char *dice_art_roll(int n)
       // "|   o   |o/\n"
       // "|     o |/ \n"
       // "'-------'  ";
-      "    ______    \n"
+      "   ______     \n"
       "  /\\ o   \\  \n"
       " /o \\  o  \\ \n"
       "/   o\\___o_\\\n"
@@ -7287,7 +8266,7 @@ static const char *rps_art_shake(bool up)
     "      (_____)    \n"
     "      (_____)    \n"
     "      (____)     \n"
-    " ---.__(___)       ";
+    "---.__(___)        ";
 }
 
 static const char *rps_art(int c)
@@ -7298,7 +8277,7 @@ static const char *rps_art(int c)
     "      (_____)     \n"
     "      (_____)     \n"
     "      (____)      \n"
-    " ---.__(___)        ";
+    "---.__(___)         ";
 
   if (c==2) return
     "    ________      \n"
@@ -7306,7 +8285,7 @@ static const char *rps_art(int c)
     "           ______)\n"
     "          _______)\n"
     "         _______) \n"
-    " ---.__________)    ";
+    "---.__________)     ";
 
   return
     "    _______       \n"
@@ -7314,7 +8293,7 @@ static const char *rps_art(int c)
     "          ______) \n"
     "       __________)\n"
     "      (____)      \n"
-    " ---.__(___)        ";
+    "---.__(___)         ";
 }
 
 static const char *rps_name(int c)
@@ -7359,6 +8338,44 @@ static const char *coin_art(bool heads)
       "                                `'                            '-.|\n";
 }
 
+// ── RPS result: two hands side by side ───────────────────────────────────────
+// Splits both arts on '\n', pads/clips each row to RPS_COL_W columns, and joins
+// them row by row with RPS_GAP spaces. Fixed widths keep both hands aligned in
+// a LEFT-aligned monospace label. Trailing spaces are trimmed per output row.
+#define RPS_COL_W     18
+#define RPS_GAP        1
+#define RPS_ROWS       6
+#define RPS_PAIR_BUF  ((RPS_COL_W * 2 + RPS_GAP + 1) * RPS_ROWS + 1)
+
+static const char *rps_copy_row(const char *src, char *dst)
+{
+  int n = 0;
+  while (*src && *src != '\n') {
+    if (n < RPS_COL_W) dst[n++] = *src;
+    src++;
+  }
+  while (n < RPS_COL_W) dst[n++] = ' ';
+  return (*src == '\n') ? src + 1 : src;
+}
+
+static void rps_pair_text(char *out, size_t cap, const char *left, const char *right)
+{
+  size_t o = 0;
+  for (int r = 0; r < RPS_ROWS; r++) {
+    char row[RPS_COL_W * 2 + RPS_GAP];
+    left  = rps_copy_row(left,  row);
+    for (int g = 0; g < RPS_GAP; g++) row[RPS_COL_W + g] = ' ';
+    right = rps_copy_row(right, row + RPS_COL_W + RPS_GAP);
+
+    int len = (int)sizeof(row);
+    while (len > 0 && row[len - 1] == ' ') len--;
+    if (o + (size_t)len + 2 > cap) break;
+    memcpy(out + o, row, (size_t)len); o += (size_t)len;
+    if (r < RPS_ROWS - 1) out[o++] = '\n';
+  }
+  out[o] = '\0';
+}
+
 // Common bottom hint
 static void app_hint(lv_obj_t *p, const char *text)
 {
@@ -7379,10 +8396,14 @@ static void app_screen_result(int data)
   lv_obj_clean(apps_cont);
   app_subphase = 1;
 
+  // ASCII art must be LEFT-aligned inside the label: CENTER centres every
+  // line independently, and lines of unequal width then shift by half-columns,
+  // shearing the picture. The label is content-sized, so centring the object
+  // (lv_obj_align below) still centres the whole block on screen.
   lv_obj_t *art = lv_label_create(apps_cont);
   lv_obj_set_style_text_font(art, &dejavu_mono_14, 0);
   lv_obj_set_style_text_color(art, lv_color_white(), 0);
-  lv_obj_set_style_text_align(art, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_set_style_text_align(art, LV_TEXT_ALIGN_LEFT, 0);
 
   lv_obj_t *res = lv_label_create(apps_cont);
   lv_obj_set_style_text_font(res, &dejavu_mono_16, 0);
@@ -7392,12 +8413,14 @@ static void app_screen_result(int data)
     // RPS: data = user choice, pick cpu now
     int cpu = random(1, 4);
     const char *verdict = rps_result(data, cpu);
-    char buf[120];
-    snprintf(buf, sizeof(buf), "%s\nvs\n%s", rps_art(data), rps_art(cpu));
+    // You (left) and CPU (right) side by side. The old stacked "%s\nvs\n%s"
+    // needed ~240 bytes in a 120-byte buffer (second hand silently truncated)
+    // and 13 rows would not fit 172px anyway. Side by side: 6 rows, 37 cols
+    // (~312px in dejavu_mono_14). lv_label_set_text copies, so stack is fine.
+    char buf[RPS_PAIR_BUF];
+    rps_pair_text(buf, sizeof(buf), rps_art(data), rps_art(cpu));
     lv_label_set_text(art, buf);
-    lv_label_set_long_mode(art, LV_LABEL_LONG_WRAP);
-    lv_obj_set_width(art, 280);
-    lv_obj_align(art, LV_ALIGN_CENTER, 0, -28);
+    lv_obj_align(art, LV_ALIGN_TOP_MID, 0, 8);
     lv_label_set_text(res, verdict);
     lv_obj_set_style_text_color(res,
       strcmp(verdict,"TIE!")==0     ? lv_color_make(220,220,60) :
@@ -7408,7 +8431,7 @@ static void app_screen_result(int data)
     // Dice: data = 1-6
     lv_label_set_text(art, dice_art(data));
     lv_obj_align(art, LV_ALIGN_CENTER, 0, -16);
-    char buf[782]; snprintf(buf, sizeof(buf), "Rolled: %d", data);
+    char buf[16]; snprintf(buf, sizeof(buf), "Rolled: %d", data);
     lv_label_set_text(res, buf);
     lv_obj_set_style_text_color(res, lv_color_make(100, 200, 255), 0);
     lv_obj_align(res, LV_ALIGN_BOTTOM_MID, 0, -36);
@@ -7416,7 +8439,7 @@ static void app_screen_result(int data)
     // Coin: data = 0=heads 1=tails
     menu_tone_hi();  // hi-tone on flip result
     lv_obj_set_style_text_font(art, &dejavu_mono_8, 0);
-    lv_label_set_long_mode(art, LV_LABEL_LONG_WRAP);
+    lv_label_set_long_mode(art, LV_LABEL_LONG_MODE_WRAP);
     lv_obj_set_style_text_align(art, LV_TEXT_ALIGN_LEFT, 0);
     lv_label_set_text(art, coin_art(data == 0));
     lv_obj_align(art, LV_ALIGN_CENTER, 0, -16);
@@ -7455,10 +8478,8 @@ static void rps_anim_tick_cb(lv_timer_t * /*t*/)
     lv_obj_t *art = lv_label_create(apps_cont);
     lv_obj_set_style_text_font(art, &dejavu_mono_14, 0);
     lv_obj_set_style_text_color(art, lv_color_white(), 0);
-    lv_obj_set_style_text_align(art, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_align(art, LV_TEXT_ALIGN_LEFT, 0);   // see app_screen_result
     lv_label_set_text(art, rps_art(app_anim_result));
-    lv_label_set_long_mode(art, LV_LABEL_LONG_WRAP);
-    lv_obj_set_width(art, 290);
     lv_obj_align(art, LV_ALIGN_CENTER, 0, -20);
 
     lv_obj_t *go = lv_label_create(apps_cont);
@@ -7538,7 +8559,7 @@ static void app_gyro_start()
 static void app_gyro_stop()
 {
   if (app_gyro_timer) {
-    lv_timer_del(app_gyro_timer);
+    lv_timer_delete(app_gyro_timer);
     app_gyro_timer = nullptr;
     Serial.println("[GYRO] watcher stopped");
   }
@@ -7555,9 +8576,7 @@ static void app_screen_rps_start()
   app_anim_lbl = lv_label_create(apps_cont);
   lv_obj_set_style_text_font(app_anim_lbl, &dejavu_mono_14, 0);
   lv_obj_set_style_text_color(app_anim_lbl, lv_color_white(), 0);
-  lv_obj_set_style_text_align(app_anim_lbl, LV_TEXT_ALIGN_CENTER, 0);
-  lv_label_set_long_mode(app_anim_lbl, LV_LABEL_LONG_WRAP);
-  lv_obj_set_width(app_anim_lbl, 290);
+  lv_obj_set_style_text_align(app_anim_lbl, LV_TEXT_ALIGN_LEFT, 0);  // see app_screen_result
   lv_label_set_text(app_anim_lbl, rps_art_shake(true));
   lv_obj_align(app_anim_lbl, LV_ALIGN_CENTER, 0, -24);
 
@@ -7583,7 +8602,7 @@ static void app_screen_dice_start()
   app_anim_lbl = lv_label_create(apps_cont);
   lv_obj_set_style_text_font(app_anim_lbl, &dejavu_mono_14, 0);
   lv_obj_set_style_text_color(app_anim_lbl, lv_color_white(), 0);
-  lv_obj_set_style_text_align(app_anim_lbl, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_set_style_text_align(app_anim_lbl, LV_TEXT_ALIGN_LEFT, 0);  // see app_screen_result
   lv_label_set_text(app_anim_lbl, dice_art_roll(1));
   lv_obj_align(app_anim_lbl, LV_ALIGN_CENTER, 0, -10);
   app_anim_num = nullptr;
@@ -7675,7 +8694,7 @@ static void metro_stop_audio()
   if (metro_hw_timer)   esp_timer_stop(metro_hw_timer);
   if (metro_hw_off_tmr) esp_timer_stop(metro_hw_off_tmr);
   // Stop LVGL dot poll timer
-  if (metro_dot_timer) { lv_timer_del(metro_dot_timer); metro_dot_timer = nullptr; }
+  if (metro_dot_timer) { lv_timer_delete(metro_dot_timer); metro_dot_timer = nullptr; }
   BOARD_BUZZER_WRITE(0);
   BOARD_BUZZER_FREQ(2000);
   metro_running    = false;
@@ -7693,7 +8712,7 @@ static void metro_clear_ui()
   // Delete hw timers — they must be destroyed and re-created on next open
   if (metro_hw_timer)   { esp_timer_stop(metro_hw_timer);   esp_timer_delete(metro_hw_timer);   metro_hw_timer   = nullptr; }
   if (metro_hw_off_tmr) { esp_timer_stop(metro_hw_off_tmr); esp_timer_delete(metro_hw_off_tmr); metro_hw_off_tmr = nullptr; }
-  if (metro_dot_timer)  { lv_timer_del(metro_dot_timer);    metro_dot_timer  = nullptr; }
+  if (metro_dot_timer)  { lv_timer_delete(metro_dot_timer);    metro_dot_timer  = nullptr; }
   for (int i = 0; i < 4; i++) metro_dots[i] = nullptr;
   metro_start_lbl = metro_slider = metro_bpm_lbl = nullptr;
 }
@@ -7701,6 +8720,7 @@ static void metro_clear_ui()
 // Full stop: audio off + UI refs nulled. For apps_close / longpress exit.
 static void metro_stop()
 {
+  BOARD_SPEAKER_HOLD(false);
   metro_stop_audio();
   metro_clear_ui();
 }
@@ -7748,7 +8768,11 @@ static void metro_set_bpm(int bpm)
     char buf[8]; snprintf(buf, sizeof(buf), "%d", metro_bpm);
     lv_label_set_text(metro_bpm_lbl, buf);
   }
+#if BOARD_ROUND_UI
+  if (metro_slider) lv_arc_set_value(metro_slider, metro_bpm);       // the round dial
+#else
   if (metro_slider) lv_slider_set_value(metro_slider, metro_bpm, LV_ANIM_OFF);
+#endif
   if (metro_running && metro_hw_timer) {
     uint64_t period_us = (uint64_t)(60000000.0f / (float)metro_bpm + 0.5f);
     esp_timer_stop(metro_hw_timer);
@@ -7771,7 +8795,11 @@ static void metro_slider_cb(lv_event_t *e)
   // Use event target — global metro_slider may be nullptr after metro_stop()
   lv_obj_t *sl = (lv_obj_t *)lv_event_get_target(e);
   if (!sl) return;
+#if BOARD_ROUND_UI
+  int val = (int)lv_arc_get_value(sl);      // the round dial is an lv_arc
+#else
   int val = (int)lv_slider_get_value(sl);
+#endif
   metro_bpm = val;  // update bpm directly, avoid lv_slider_set_value loop
   if (metro_bpm_lbl) {
     char buf[8]; snprintf(buf, sizeof(buf), "%d", metro_bpm);
@@ -7819,8 +8847,136 @@ static lv_obj_t *metro_btn(lv_obj_t *p, int x, int y, int w, int h,
   return lbl;  // returns the label for easy update
 }
 
+#if BOARD_ROUND_UI
+// ── Round metronome (AMOLED) ─────────────────────────────────────────────────
+// Full panel, true black, so only the dial, the digits and the beat lamps emit
+// light:
+//
+//                 hold to exit
+//          ╭───── BPM dial ring ─────╮       270° ring, gap at the bottom,
+//         (  [ - ]     120     [ + ]  )      slow at lower-left, fast at
+//         (             BPM           )      lower-right — clockwise is faster
+//         (         ●  ●  ●  ●        )      beat lamps (downbeat red)
+//          (       [  START  ]       )
+//              [2/4] [3/4] [4/4]             in the ring's open bottom
+//
+// Same state and callbacks as the LCD layout: metro_slider is the dial (an
+// lv_arc), so metro_set_bpm() / metro_slider_cb() keep the two in step. Only
+// the ring takes touches (ADV_HITTEST), so a hold on any empty part of the
+// glass reaches apps_cont's long-press and exits, as everywhere else.
+static lv_obj_t *metro_round_btn(int x, int y, int w, int h, const lv_font_t *font,
+                                 const char *txt, lv_event_cb_t cb, void *ud,
+                                 lv_color_t bg, lv_color_t fg)
+{
+  lv_obj_t *btn = lv_obj_create(apps_cont);
+  lv_obj_set_size(btn, w, h);
+  lv_obj_align(btn, LV_ALIGN_CENTER, x, y);
+  lv_obj_set_style_bg_color(btn, bg, 0);
+  lv_obj_set_style_bg_color(btn, lv_color_make(70, 80, 120), LV_STATE_PRESSED);
+  lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
+  lv_obj_set_style_border_width(btn, 0, 0);
+  lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
+  lv_obj_set_style_pad_all(btn, 0, 0);
+  lv_obj_set_scrollable(btn, false);
+  if (cb) lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, ud);
+  lv_obj_add_event_cb(btn, apps_longpress_cb, LV_EVENT_LONG_PRESSED, nullptr);
+  lv_obj_t *lbl = lv_label_create(btn);
+  lv_label_set_text(lbl, txt);
+  lv_obj_set_style_text_font(lbl, font, 0);
+  lv_obj_set_style_text_color(lbl, fg, 0);
+  lv_obj_center(lbl);
+  return lbl;
+}
+
+static void metro_build_round()
+{
+  lv_obj_set_style_bg_color(apps_cont, lv_color_black(), 0);
+  lv_obj_set_style_bg_opa(apps_cont, LV_OPA_COVER, 0);
+
+  // The dial
+  metro_slider = lv_arc_create(apps_cont);
+  lv_obj_set_size(metro_slider, 440, 440);
+  lv_obj_center(metro_slider);
+  lv_obj_set_adv_hittest(metro_slider, true);
+  lv_arc_set_bg_angles(metro_slider, 135, 45);
+  lv_arc_set_range(metro_slider, METRO_BPM_MIN, METRO_BPM_MAX);
+  lv_arc_set_value(metro_slider, metro_bpm);
+  lv_obj_set_style_arc_width(metro_slider, 26, LV_PART_MAIN);
+  lv_obj_set_style_arc_color(metro_slider, lv_color_make(30, 40, 34), LV_PART_MAIN);
+  lv_obj_set_style_arc_width(metro_slider, 26, LV_PART_INDICATOR);
+  lv_obj_set_style_arc_color(metro_slider, lv_color_make(60, 180, 60), LV_PART_INDICATOR);
+  lv_obj_set_style_bg_color(metro_slider, lv_color_make(120, 240, 120), LV_PART_KNOB);
+  lv_obj_set_style_pad_all(metro_slider, 7, LV_PART_KNOB);
+  lv_obj_add_event_cb(metro_slider, metro_slider_cb, LV_EVENT_VALUE_CHANGED, nullptr);
+
+  lv_obj_t *hint = lv_label_create(apps_cont);
+  lv_label_set_text(hint, "hold to exit");
+  lv_obj_set_style_text_font(hint, &lv_font_montserrat_16, 0);
+  lv_obj_set_style_text_color(hint, lv_color_make(90, 90, 110), 0);
+  lv_obj_align(hint, LV_ALIGN_CENTER, 0, -150);
+
+  // BPM, flanked by -1 / +1
+  metro_bpm_lbl = lv_label_create(apps_cont);
+  lv_label_set_text_fmt(metro_bpm_lbl, "%d", metro_bpm);
+  lv_obj_set_style_text_font(metro_bpm_lbl, &montserrat_64, 0);   // digits only
+  lv_obj_set_style_text_color(metro_bpm_lbl, lv_color_white(), 0);
+  lv_obj_align(metro_bpm_lbl, LV_ALIGN_CENTER, 0, -62);
+
+  lv_obj_t *unit = lv_label_create(apps_cont);
+  lv_label_set_text(unit, "BPM");
+  lv_obj_set_style_text_font(unit, &lv_font_montserrat_24, 0);
+  lv_obj_set_style_text_color(unit, lv_color_make(140, 140, 160), 0);
+  lv_obj_align(unit, LV_ALIGN_CENTER, 0, -14);
+
+  const lv_color_t btn_bg = lv_color_make(26, 30, 46);
+  metro_round_btn(-122, -50, 66, 66, &lv_font_montserrat_48, "-", metro_minus_cb, nullptr,
+                  btn_bg, lv_color_white());
+  metro_round_btn( 122, -50, 66, 66, &lv_font_montserrat_48, "+", metro_plus_cb, nullptr,
+                  btn_bg, lv_color_white());
+
+  // Beat lamps, one per beat of the bar
+  const int D = 30, GAP = 16;
+  const int row_w = metro_beats * D + (metro_beats - 1) * GAP;
+  for (int i = 0; i < metro_beats; i++) {
+    lv_obj_t *dot = lv_obj_create(apps_cont);
+    lv_obj_set_size(dot, D, D);
+    lv_obj_align(dot, LV_ALIGN_CENTER, -row_w / 2 + D / 2 + i * (D + GAP), 30);
+    lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(dot, lv_color_make(35, 35, 45), 0);
+    lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(dot, 0, 0);
+    lv_obj_set_scrollable(dot, false);
+    lv_obj_set_clickable(dot, false);       // a hold here exits
+    metro_dots[i] = dot;
+  }
+
+  metro_start_lbl = metro_round_btn(0, 94, 180, 60, &lv_font_montserrat_24,
+                                    metro_running ? "STOP" : "START", metro_start_cb, nullptr,
+                                    lv_color_make(24, 60, 30), lv_color_white());
+
+  // Time signature, in the open bottom of the ring
+  static const char *SIG_TXT[3] = { "2/4", "3/4", "4/4" };
+  const int TW = 70, TH = 42, TG = 8;
+  for (int k = 0; k < 3; k++) {
+    const int sig = k + 2;
+    const bool active = (sig == metro_beats);
+    metro_round_btn(-(TW + TG) + k * (TW + TG), 160, TW, TH, &lv_font_montserrat_16,
+                    SIG_TXT[k], metro_sig_cb, (void *)(intptr_t)sig,
+                    active ? lv_color_make(200, 200, 210) : btn_bg,
+                    active ? lv_color_make(20, 20, 20) : lv_color_white());
+  }
+}
+#endif  // BOARD_ROUND_UI
+
 static void metro_build_ui()
 {
+#if BOARD_ROUND_UI
+  lv_obj_clean(apps_cont);
+  for (int i = 0; i < 4; i++) metro_dots[i] = nullptr;
+  metro_bpm_lbl = metro_slider = metro_start_lbl = nullptr;
+  metro_build_round();
+  return;
+#endif
   lv_obj_clean(apps_cont);
   for (int i = 0; i < 4; i++) metro_dots[i] = nullptr;
   metro_bpm_lbl = metro_slider = metro_start_lbl = nullptr;
@@ -7971,6 +9127,7 @@ static void metro_build_ui()
 static void app_screen_metronome()
 {
   app_subphase = 1;
+  BOARD_SPEAKER_HOLD(true);   // amp warm before START: the first beat is on time
   metro_build_ui();
 }
 
@@ -8103,7 +9260,7 @@ static void tl_beep()
   lv_timer_t *off = lv_timer_create([](lv_timer_t *t){
     BOARD_BUZZER_WRITE(0);
     BOARD_BUZZER_FREQ(2000);
-    lv_timer_del(t);
+    lv_timer_delete(t);
   }, 40, nullptr);
   lv_timer_set_repeat_count(off, 1);
 }
@@ -8117,8 +9274,8 @@ static int tl_paddle_speed_current_ms = 0;
 // ── Stop all Tennis timers ────────────────────────────────────────────────────
 static void tl_stop_timers()
 {
-  if (tl_ball_timer)  { lv_timer_del(tl_ball_timer);  tl_ball_timer  = nullptr; }
-  if (tl_gyro_timer)  { lv_timer_del(tl_gyro_timer);  tl_gyro_timer  = nullptr; }
+  if (tl_ball_timer)  { lv_timer_delete(tl_ball_timer);  tl_ball_timer  = nullptr; }
+  if (tl_gyro_timer)  { lv_timer_delete(tl_gyro_timer);  tl_gyro_timer  = nullptr; }
 }
 
 // ── Show game-over / score popup ─────────────────────────────────────────────
@@ -8204,7 +9361,7 @@ static void tl_popup_tap_cb(lv_event_t *e)
 static void tl_popup_longpress_cb(lv_event_t *e)
 {
   if (lv_event_get_code(e) != LV_EVENT_LONG_PRESSED) return;
-  lv_indev_wait_release(lv_indev_get_act());
+  lv_indev_wait_release(lv_indev_active());
   tl_running = false;
   tl_stop_timers();
   // Return to apps carousel
@@ -8280,7 +9437,7 @@ static void tl_pause_tap_cb(lv_event_t *e)
 static void tl_pause_longpress_cb(lv_event_t *e)
 {
   if (lv_event_get_code(e) != LV_EVENT_LONG_PRESSED) return;
-  lv_indev_wait_release(lv_indev_get_act());
+  lv_indev_wait_release(lv_indev_active());
   tl_running   = false;
   tl_paused    = false;
   tl_pause_pop = nullptr;   // apps_carousel_build() cleans apps_cont below
@@ -8294,7 +9451,7 @@ static void tl_resume_game()
 {
   if (!tl_running || !tl_paused) return;
 
-  if (tl_pause_pop) { lv_obj_del(tl_pause_pop); tl_pause_pop = nullptr; }
+  if (tl_pause_pop) { lv_obj_delete(tl_pause_pop); tl_pause_pop = nullptr; }
   tl_paused = false;
 
   tl_ball_timer = lv_timer_create(tl_ball_tick_cb, tl_ball_speed_current_ms, nullptr);
@@ -8432,7 +9589,7 @@ static void tl_ball_tick_cb(lv_timer_t * /*t*/)
       static bool s_end_new_high;
       s_end_new_high = tl_beat_high;
       lv_timer_t *end_timer = lv_timer_create([](lv_timer_t *t) {
-        lv_timer_del(t);
+        lv_timer_delete(t);
         int alphabets = tl_score / 26;
         if (s_end_new_high || alphabets >= 1) {
           tune_play_success();
@@ -8533,7 +9690,7 @@ static void tl_game_start()
   lv_obj_set_style_text_font(tl_field_lbl, &dejavu_mono_14, 0);
   lv_obj_set_style_text_color(tl_field_lbl, lv_color_white(), 0);
   lv_obj_set_style_text_align(tl_field_lbl, LV_TEXT_ALIGN_LEFT, 0);
-  lv_label_set_long_mode(tl_field_lbl, LV_LABEL_LONG_CLIP);
+  lv_label_set_long_mode(tl_field_lbl, LV_LABEL_LONG_MODE_CLIP);
   lv_obj_set_pos(tl_field_lbl, FIELD_X, FIELD_Y);
   lv_obj_set_size(tl_field_lbl, 320, TL_ROWS * 16 + 4);
 
@@ -8703,8 +9860,8 @@ static void lr_resume_game();
 // ── Stop all Letters Rain timers ─────────────────────────────────────────────
 static void lr_stop_timers()
 {
-  if (lr_fall_timer) { lv_timer_del(lr_fall_timer); lr_fall_timer = nullptr; }
-  if (lr_gyro_timer) { lv_timer_del(lr_gyro_timer); lr_gyro_timer = nullptr; }
+  if (lr_fall_timer) { lv_timer_delete(lr_fall_timer); lr_fall_timer = nullptr; }
+  if (lr_gyro_timer) { lv_timer_delete(lr_gyro_timer); lr_gyro_timer = nullptr; }
 }
 
 // ── Target letter ─────────────────────────────────────────────────────────────
@@ -9009,7 +10166,7 @@ static void lr_beep()
   lv_timer_t *off = lv_timer_create([](lv_timer_t *t){
     BOARD_BUZZER_WRITE(0);
     BOARD_BUZZER_FREQ(2000);
-    lv_timer_del(t);
+    lv_timer_delete(t);
   }, 40, nullptr);
   lv_timer_set_repeat_count(off, 1);
 }
@@ -9096,7 +10253,7 @@ static void lr_fall_tick_cb(lv_timer_t * /*t*/)
           save_config();
           lr_render();
           lv_timer_t *end_t = lv_timer_create([](lv_timer_t *t2){
-            lv_timer_del(t2);
+            lv_timer_delete(t2);
             tune_play_success();
             lr_show_popup(true);
           }, 500, nullptr);
@@ -9150,7 +10307,7 @@ static void lr_fall_tick_cb(lv_timer_t * /*t*/)
         }
         lr_render();
         lv_timer_t *end_t = lv_timer_create([](lv_timer_t *t2){
-          lv_timer_del(t2);
+          lv_timer_delete(t2);
           tune_play_failure();
           lr_show_popup(false);
         }, 500, nullptr);
@@ -9282,7 +10439,7 @@ static void lr_popup_tap_cb(lv_event_t *e)
 static void lr_popup_longpress_cb(lv_event_t *e)
 {
   if (lv_event_get_code(e) != LV_EVENT_LONG_PRESSED) return;
-  lv_indev_wait_release(lv_indev_get_act());
+  lv_indev_wait_release(lv_indev_active());
   lr_running = false;
   lr_stop_timers();
   app_subphase = 0;
@@ -9357,7 +10514,7 @@ static void lr_pause_tap_cb(lv_event_t *e)
 static void lr_pause_longpress_cb(lv_event_t *e)
 {
   if (lv_event_get_code(e) != LV_EVENT_LONG_PRESSED) return;
-  lv_indev_wait_release(lv_indev_get_act());
+  lv_indev_wait_release(lv_indev_active());
   lr_running   = false;
   lr_paused    = false;
   lr_pause_pop = nullptr;   // apps_carousel_build() cleans apps_cont below
@@ -9371,7 +10528,7 @@ static void lr_resume_game()
 {
   if (!lr_running || !lr_paused) return;
 
-  if (lr_pause_pop) { lv_obj_del(lr_pause_pop); lr_pause_pop = nullptr; }
+  if (lr_pause_pop) { lv_obj_delete(lr_pause_pop); lr_pause_pop = nullptr; }
   lr_paused = false;
 
   lr_fall_timer = lv_timer_create(lr_fall_tick_cb, lr_fall_speed_ms, nullptr);
@@ -9412,7 +10569,7 @@ static void lr_game_start()
   lv_obj_set_style_text_font(lr_field_lbl, &dejavu_mono_14, 0);
   lv_obj_set_style_text_color(lr_field_lbl, lv_color_white(), 0);
   lv_obj_set_style_text_align(lr_field_lbl, LV_TEXT_ALIGN_LEFT, 0);
-  lv_label_set_long_mode(lr_field_lbl, LV_LABEL_LONG_CLIP);
+  lv_label_set_long_mode(lr_field_lbl, LV_LABEL_LONG_MODE_CLIP);
   lv_obj_set_pos(lr_field_lbl, FIELD_X, FIELD_Y);
   lv_obj_set_size(lr_field_lbl, 320, LR_ROWS * 16 + 4);
 
@@ -9825,7 +10982,7 @@ static void sn_beep()
   lv_timer_t *off = lv_timer_create([](lv_timer_t *t){
     BOARD_BUZZER_WRITE(0);
     BOARD_BUZZER_FREQ(2000);
-    lv_timer_del(t);
+    lv_timer_delete(t);
   }, 30, nullptr);
   lv_timer_set_repeat_count(off, 1);
 }
@@ -9834,10 +10991,10 @@ static void sn_beep()
 // ── Stop all timers ───────────────────────────────────────────────────────────
 static void sn_stop_timers()
 {
-  if (sn_move_timer)    { lv_timer_del(sn_move_timer);    sn_move_timer    = nullptr; }
-  if (sn_gyro_timer)    { lv_timer_del(sn_gyro_timer);    sn_gyro_timer    = nullptr; }
-  if (sn_mod_spawn_tmr) { lv_timer_del(sn_mod_spawn_tmr); sn_mod_spawn_tmr = nullptr; }
-  if (sn_mod_death_tmr) { lv_timer_del(sn_mod_death_tmr); sn_mod_death_tmr = nullptr; }
+  if (sn_move_timer)    { lv_timer_delete(sn_move_timer);    sn_move_timer    = nullptr; }
+  if (sn_gyro_timer)    { lv_timer_delete(sn_gyro_timer);    sn_gyro_timer    = nullptr; }
+  if (sn_mod_spawn_tmr) { lv_timer_delete(sn_mod_spawn_tmr); sn_mod_spawn_tmr = nullptr; }
+  if (sn_mod_death_tmr) { lv_timer_delete(sn_mod_death_tmr); sn_mod_death_tmr = nullptr; }
 }
 
 // ── Stop Snake (called from apps_close / apps_longpress_cb) ───────────────────
@@ -9944,7 +11101,7 @@ static void sn_popup_tap_cb(lv_event_t *e)
 static void sn_popup_longpress_cb(lv_event_t *e)
 {
   if (lv_event_get_code(e) != LV_EVENT_LONG_PRESSED) return;
-  lv_indev_wait_release(lv_indev_get_act());
+  lv_indev_wait_release(lv_indev_active());
   sn_running = false;
   sn_stop_timers();
   app_subphase = 0;
@@ -10019,7 +11176,7 @@ static void sn_pause_tap_cb(lv_event_t *e)
 static void sn_pause_longpress_cb(lv_event_t *e)
 {
   if (lv_event_get_code(e) != LV_EVENT_LONG_PRESSED) return;
-  lv_indev_wait_release(lv_indev_get_act());
+  lv_indev_wait_release(lv_indev_active());
   sn_running   = false;
   sn_paused    = false;
   sn_pause_pop = nullptr;   // apps_carousel_build() cleans apps_cont below
@@ -10033,7 +11190,7 @@ static void sn_resume_game()
 {
   if (!sn_running || !sn_paused) return;
 
-  if (sn_pause_pop) { lv_obj_del(sn_pause_pop); sn_pause_pop = nullptr; }
+  if (sn_pause_pop) { lv_obj_delete(sn_pause_pop); sn_pause_pop = nullptr; }
   sn_paused = false;
 
   sn_move_timer = lv_timer_create(sn_move_tick_cb, sn_speed_ms, nullptr);
@@ -10092,7 +11249,7 @@ static void sn_game_start()
   lv_obj_set_style_text_font(sn_field_lbl, &dejavu_mono_14, 0);
   lv_obj_set_style_text_color(sn_field_lbl, lv_color_white(), 0);
   lv_obj_set_style_text_align(sn_field_lbl, LV_TEXT_ALIGN_LEFT, 0);
-  lv_label_set_long_mode(sn_field_lbl, LV_LABEL_LONG_CLIP);
+  lv_label_set_long_mode(sn_field_lbl, LV_LABEL_LONG_MODE_CLIP);
   lv_obj_set_pos(sn_field_lbl, FIELD_X, FIELD_Y);
   lv_obj_set_size(sn_field_lbl, 320, SN_ROWS * 16 + 4);
 
@@ -10252,7 +11409,7 @@ static void sn_end_game()
                           sn_seq_idx >= 26);   // grows monotonically → correct across cycles
 
   lv_timer_t *et = lv_timer_create([](lv_timer_t *t) {
-    lv_timer_del(t);
+    lv_timer_delete(t);
     if (s_sn_beat_high) {
       tune_play_success();          // winning tune for new high score
     } else if (s_sn_completed_alpha) {
@@ -10328,7 +11485,7 @@ static void sn_move_tick_cb(lv_timer_t * /*t*/)
   if (ate_modifier) {
     sn_mod_active = false;
     if (sn_mod_death_tmr) {
-      lv_timer_del(sn_mod_death_tmr);
+      lv_timer_delete(sn_mod_death_tmr);
       sn_mod_death_tmr = nullptr;
     }
     int min_len = max(1, cfg.sn_snake_size);
@@ -10412,16 +11569,24 @@ static void sn_move_tick_cb(lv_timer_t * /*t*/)
 // ══════════════════════════════════════════════════════════════════════════════
 static void gm_select_build();
 
+// "Math. Right?" mode (Easy / Hard), declared here because the carousel below
+// owns the selection; the game itself lives after Fighter Jet.
+static int mr_mode = GM_MODE_EASY;
+
 static int &gm_mode()
 {
-  return apps_idx == 4 ? tl_mode : apps_idx == 5 ? lr_mode : sn_mode;
+  return apps_idx == 4 ? tl_mode
+       : apps_idx == 5 ? lr_mode
+       : apps_idx == APP_IDX_MATH ? mr_mode
+       : sn_mode;
 }
 
 static void gm_start()
 {
-  if      (apps_idx == 4) tl_game_start();
-  else if (apps_idx == 5) lr_game_start();
-  else                    sn_game_start();
+  if      (apps_idx == 4)            tl_game_start();
+  else if (apps_idx == 5)            lr_game_start();
+  else if (apps_idx == APP_IDX_MATH) mr_game_start();
+  else                               sn_game_start();
 }
 
 static void gm_step(int dir)
@@ -10445,14 +11610,14 @@ static void gm_right_cb(lv_event_t *e)
 static void gm_tap_cb(lv_event_t *e)
 {
   if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-  if (lv_indev_get_gesture_dir(lv_indev_get_act()) != LV_DIR_NONE) return;  // that was a swipe
+  if (lv_indev_get_gesture_dir(lv_indev_active()) != LV_DIR_NONE) return;  // that was a swipe
   gm_start();
 }
 
 // Swipe left brings in the next card, swipe right the previous one
 static void gm_gesture_cb(lv_event_t * /*e*/)
 {
-  switch (lv_indev_get_gesture_dir(lv_indev_get_act())) {
+  switch (lv_indev_get_gesture_dir(lv_indev_active())) {
     case LV_DIR_LEFT:  gm_step(+1); break;
     case LV_DIR_RIGHT: gm_step(-1); break;
     default: break;
@@ -10462,7 +11627,7 @@ static void gm_gesture_cb(lv_event_t * /*e*/)
 static void gm_longpress_cb(lv_event_t *e)
 {
   if (lv_event_get_code(e) != LV_EVENT_LONG_PRESSED) return;
-  if (lv_indev_get_gesture_dir(lv_indev_get_act()) != LV_DIR_NONE) return;  // a swipe, not a hold
+  if (lv_indev_get_gesture_dir(lv_indev_active()) != LV_DIR_NONE) return;  // a swipe, not a hold
   apps_longpress_cb(e);   // app_subphase > 0 → back to the apps carousel
 }
 
@@ -10480,9 +11645,10 @@ static lv_obj_t *gm_zone(int x, int w, lv_event_code_t code, lv_event_cb_t cb)
 
 static void gm_select_build()
 {
-  if      (apps_idx == 4) tl_stop();
-  else if (apps_idx == 5) lr_stop();
-  else                    sn_stop();
+  if      (apps_idx == 4)            tl_stop();
+  else if (apps_idx == 5)            lr_stop();
+  else if (apps_idx == APP_IDX_MATH) mr_stop();
+  else                               sn_stop();
   lv_obj_clean(apps_cont);
   app_subphase = 2;
 
@@ -10498,11 +11664,16 @@ static void gm_select_build()
     tennis_cards[GM_MODE_COUNT] = {
       {":-)", "Easy", "Catch the alphabet!"},
       {";-)", "Hard", "Aim your bounces!"},
+    },
+    math_cards[GM_MODE_COUNT] = {
+      {"1+2", "Easy", "Plus and minus!"},
+      {"3x4", "Hard", "Times and divide too!"},
     };
   const int mode = gm_mode();
-  const auto &card = apps_idx == 4 ? tennis_cards[mode]
-                   : apps_idx == 5 ? rain_cards[mode]
-                   :                 snake_cards[mode];
+  const auto &card = apps_idx == 4            ? tennis_cards[mode]
+                   : apps_idx == 5            ? rain_cards[mode]
+                   : apps_idx == APP_IDX_MATH ? math_cards[mode]
+                   :                            snake_cards[mode];
 
   lv_obj_t *larr = lv_label_create(apps_cont);
   lv_label_set_text(larr, LV_SYMBOL_LEFT);
@@ -10641,7 +11812,7 @@ static void bn_status_refresh()
 // pattern and 250ms/step tempo RPS uses for its own countdown-then-reveal.
 static void bn_anim_tick_cb(lv_timer_t *t)
 {
-  if (!bn_num_lbl) { lv_timer_del(t); bn_anim_timer = nullptr; bn_animating = false; return; }
+  if (!bn_num_lbl) { lv_timer_delete(t); bn_anim_timer = nullptr; bn_animating = false; return; }
 
   if (bn_anim_step < 3) {
     // Peek a random number from the still-remaining pool (cosmetic only —
@@ -10658,7 +11829,7 @@ static void bn_anim_tick_cb(lv_timer_t *t)
     bn_count++;
     bn_status_refresh();
     menu_tone_hi();                                      // Bop
-    lv_timer_del(t);
+    lv_timer_delete(t);
     bn_anim_timer = nullptr;
     bn_animating  = false;
     if (bn_count >= BN_TOTAL) tune_play_success();          // full house
@@ -10689,13 +11860,13 @@ static void bn_tap_cb(lv_event_t *e)
 static void bn_pop_tap_cb(lv_event_t *e)
 {
   if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-  if (bn_pop) { lv_obj_del(bn_pop); bn_pop = nullptr; }
+  if (bn_pop) { lv_obj_delete(bn_pop); bn_pop = nullptr; }
 }
 
 static void bn_pop_longpress_cb(lv_event_t *e)
 {
   if (lv_event_get_code(e) != LV_EVENT_LONG_PRESSED) return;
-  lv_indev_wait_release(lv_indev_get_act());
+  lv_indev_wait_release(lv_indev_active());
   bn_stop();                 // bn_pop = nullptr; apps_carousel_build() reaps the popup below
   app_subphase = 0;
   apps_carousel_build();
@@ -10734,7 +11905,7 @@ static void bn_show_history_popup()
   lv_obj_set_style_text_font(grid, &dejavu_mono_14, 0);
   lv_obj_set_style_text_color(grid, lv_color_white(), 0);
   lv_obj_set_style_text_align(grid, LV_TEXT_ALIGN_LEFT, 0);
-  lv_label_set_long_mode(grid, LV_LABEL_LONG_WRAP);
+  lv_label_set_long_mode(grid, LV_LABEL_LONG_MODE_WRAP);
   lv_obj_set_width(grid, 296);
   lv_obj_align(grid, LV_ALIGN_TOP_LEFT, 6, 20);
 
@@ -10764,7 +11935,7 @@ static void bn_circle_longpress_cb(lv_event_t *e)
 {
   if (lv_event_get_code(e) != LV_EVENT_LONG_PRESSED) return;
   if (bn_animating || bn_pop) return;   // ignore mid-animation or if already open
-  lv_indev_wait_release(lv_indev_get_act());
+  lv_indev_wait_release(lv_indev_active());
   bn_show_history_popup();
 }
 
@@ -10790,8 +11961,8 @@ static void bn_gyro_tick_cb(lv_timer_t * /*t*/)
 // ── Stop all Bingo timers ─────────────────────────────────────────────────────
 static void bn_stop_timers()
 {
-  if (bn_anim_timer) { lv_timer_del(bn_anim_timer); bn_anim_timer = nullptr; }
-  if (bn_gyro_timer) { lv_timer_del(bn_gyro_timer); bn_gyro_timer = nullptr; }
+  if (bn_anim_timer) { lv_timer_delete(bn_anim_timer); bn_anim_timer = nullptr; }
+  if (bn_gyro_timer) { lv_timer_delete(bn_gyro_timer); bn_gyro_timer = nullptr; }
 }
 
 // ── Stop Bingo (called from apps_close / apps_longpress_cb) ───────────────────
@@ -10921,15 +12092,19 @@ static void bn_game_start()
 //  level reached, and the best is persisted to config.ini under [tonequest].
 // ══════════════════════════════════════════════════════════════════════════════
 
-#define TQ_FIELD_W       320   // px — full screen width
-#define TQ_FIELD_H       146   // px — playfield height; the status bar owns the rest
-#define TQ_STATUS_Y      148   // px — matches Tennis/Rain/Snake/Bingo
+// Round board: the field is the whole 466 px disc — the ball rolls inside a
+// circle of radius TQ_RF and the four domes sit on its rim at the compass
+// points. LCD boards: the original 320x146 rectangle, unchanged.
+#define TQ_FIELD_W       RUI(320, DISP_H_RES)   // px — full screen width
+#define TQ_FIELD_H       RUI(146, DISP_V_RES)   // px — playfield height; the status bar owns the rest
+#define TQ_STATUS_Y      148   // px — matches Tennis/Rain/Snake/Bingo (LCD only)
 #define TQ_CX            (TQ_FIELD_W / 2)   // 160
 #define TQ_CY            (TQ_FIELD_H / 2)   // 73
-#define TQ_BALL_D         14   // px, diameter
-#define TQ_RING_D         44   // px, diameter — 15 px of slack around the ball
-#define TQ_DOME_R         50   // px — radius of the edge domes (half is clipped away)
-#define TQ_EDGE_TOL        6   // px from the wall that still counts as touching it
+#define TQ_RF            (TQ_CX - 6)        // round: radius of the circular wall
+#define TQ_BALL_D        RUI(14, 20)   // px, diameter
+#define TQ_RING_D        RUI(44, 62)   // px, diameter — 15 px of slack around the ball
+#define TQ_DOME_R        RUI(50, 92)   // px — radius of the edge domes (half is clipped away)
+#define TQ_EDGE_TOL      RUI(6, 8)     // px from the wall that still counts as touching it
 #define TQ_HOME_F      0.45f  // fraction of full tilt to fall back inside to re-arm
 #define TQ_POLL_MS        40   // ms — IMU/ball tick, ~25 fps
 #define TQ_SMOOTH       0.35f  // ball follow factor per tick (1.0 = no smoothing)
@@ -10941,8 +12116,8 @@ static void bn_game_start()
 // Travel from centre to wall, in px, for each axis. The two differ because the
 // playfield does, and using one gain for both would make the side walls need
 // three times the tilt the top and bottom do.
-#define TQ_SPAN_X        (TQ_CX - TQ_BALL_D / 2)   // 153
-#define TQ_SPAN_Y        (TQ_CY - TQ_BALL_D / 2)   // 66
+#define TQ_SPAN_X        (RUI(TQ_CX, TQ_RF) - TQ_BALL_D / 2)   // 153 (round: 217)
+#define TQ_SPAN_Y        (RUI(TQ_CY, TQ_RF) - TQ_BALL_D / 2)   // 66  (round: 217)
 
 enum { TQ_UP = 0, TQ_DOWN, TQ_LEFT, TQ_RIGHT };
 enum { TQ_P_LEVEL = 0, TQ_P_DEMO, TQ_P_INPUT, TQ_P_OVER };
@@ -11013,7 +12188,7 @@ static void tq_buzz_off()
 
 static void tq_tone_off_cb(lv_timer_t *t)
 {
-  lv_timer_del(t);
+  lv_timer_delete(t);
   tq_tone_timer = nullptr;
   tq_buzz_off();
 }
@@ -11029,9 +12204,9 @@ static void tq_ball_fly(int dir)
 
   const bool vertical = (dir == TQ_UP || dir == TQ_DOWN);
   const int  home     = vertical ? TQ_CY - TQ_BALL_D / 2 : TQ_CX - TQ_BALL_D / 2;
-  int        wall;
-  if (vertical) wall = (dir == TQ_UP)   ? 0 : TQ_FIELD_H - TQ_BALL_D;
-  else          wall = (dir == TQ_LEFT) ? 0 : TQ_FIELD_W - TQ_BALL_D;
+  int        wall;   // home ± the axis' travel: the rectangle's edge, or the disc's rim
+  if (vertical) wall = (dir == TQ_UP)   ? home - TQ_SPAN_Y : home + TQ_SPAN_Y;
+  else          wall = (dir == TQ_LEFT) ? home - TQ_SPAN_X : home + TQ_SPAN_X;
 
   lv_anim_t a;
   lv_anim_init(&a);
@@ -11077,15 +12252,16 @@ static void tq_status_refresh()
 // ── Timers ───────────────────────────────────────────────────────────────────
 static void tq_stop_timers()
 {
-  if (tq_poll_timer) { lv_timer_del(tq_poll_timer); tq_poll_timer = nullptr; }
-  if (tq_demo_timer) { lv_timer_del(tq_demo_timer); tq_demo_timer = nullptr; }
-  if (tq_step_timer) { lv_timer_del(tq_step_timer); tq_step_timer = nullptr; }
-  if (tq_tone_timer) { lv_timer_del(tq_tone_timer); tq_tone_timer = nullptr; }
+  if (tq_poll_timer) { lv_timer_delete(tq_poll_timer); tq_poll_timer = nullptr; }
+  if (tq_demo_timer) { lv_timer_delete(tq_demo_timer); tq_demo_timer = nullptr; }
+  if (tq_step_timer) { lv_timer_delete(tq_step_timer); tq_step_timer = nullptr; }
+  if (tq_tone_timer) { lv_timer_delete(tq_tone_timer); tq_tone_timer = nullptr; }
 }
 
 // ── Stop ToneQuest (called from apps_close / apps_longpress_cb) ──────────────
 static void tq_stop()
 {
+  BOARD_SPEAKER_HOLD(false);
   bool was_running = tq_running;
   tq_running    = false;
   tq_swipe_mode = false;
@@ -11110,7 +12286,7 @@ static void tq_stop()
 // tq_demo_lit says which half of the beat just ended.
 static void tq_demo_tick_cb(lv_timer_t *t)
 {
-  if (!tq_running || !apps_cont) { lv_timer_del(t); tq_demo_timer = nullptr; return; }
+  if (!tq_running || !apps_cont) { lv_timer_delete(t); tq_demo_timer = nullptr; return; }
 
   if (tq_demo_lit) {
     // Flash just ended — silence it and open the gap before the next step.
@@ -11118,7 +12294,7 @@ static void tq_demo_tick_cb(lv_timer_t *t)
     tq_demo_lit = false;
     tq_demo_i++;
     if (tq_demo_i >= tq_moves) {          // whole sequence shown — hand over
-      lv_timer_del(t);
+      lv_timer_delete(t);
       tq_demo_timer = nullptr;
       tq_phase      = TQ_P_INPUT;
       tq_step       = 0;
@@ -11149,14 +12325,14 @@ static void tq_start_round()
     tq_poll_timer = lv_timer_create(tq_poll_cb, TQ_POLL_MS, nullptr);
   if (tq_note) lv_obj_set_hidden(tq_note, true);
   tq_status_refresh();
-  if (tq_demo_timer) lv_timer_del(tq_demo_timer);
+  if (tq_demo_timer) lv_timer_delete(tq_demo_timer);
   tq_demo_timer = lv_timer_create(tq_demo_tick_cb, TQ_LEAD_IN_MS, nullptr);
 }
 
 // ── Deferred: next level's playback, after the win tune has had the buzzer ───
 static void tq_next_level_cb(lv_timer_t *t)
 {
-  lv_timer_del(t);
+  lv_timer_delete(t);
   tq_step_timer = nullptr;
   tq_start_round();
 }
@@ -11166,11 +12342,11 @@ static void tq_next_level_cb(lv_timer_t *t)
 // heard in full before tune_play_success() takes the buzzer over.
 static void tq_win_cb(lv_timer_t *t)
 {
-  lv_timer_del(t);
+  lv_timer_delete(t);
   tq_step_timer = nullptr;
   if (!tq_running) return;
 
-  if (tq_tone_timer) { lv_timer_del(tq_tone_timer); tq_tone_timer = nullptr; }
+  if (tq_tone_timer) { lv_timer_delete(tq_tone_timer); tq_tone_timer = nullptr; }
   tq_buzz_off();
   tune_play_success();
 
@@ -11189,11 +12365,11 @@ static void tq_win_cb(lv_timer_t *t)
 // ── Deferred: wrong edge ─────────────────────────────────────────────────────
 static void tq_lose_cb(lv_timer_t *t)
 {
-  lv_timer_del(t);
+  lv_timer_delete(t);
   tq_step_timer = nullptr;
   if (!tq_running) return;
 
-  if (tq_tone_timer) { lv_timer_del(tq_tone_timer); tq_tone_timer = nullptr; }
+  if (tq_tone_timer) { lv_timer_delete(tq_tone_timer); tq_tone_timer = nullptr; }
   tq_buzz_off();
   tune_play_failure();
   tq_show_popup();
@@ -11204,7 +12380,7 @@ static void tq_input(int dir)
 {
   tq_flash(dir);
   tq_buzz_on(TQ_TONE[dir]);
-  if (tq_tone_timer) lv_timer_del(tq_tone_timer);
+  if (tq_tone_timer) lv_timer_delete(tq_tone_timer);
   tq_tone_timer = lv_timer_create(tq_tone_off_cb, cfg.tq_flash_ms, nullptr);
   lv_timer_set_repeat_count(tq_tone_timer, 1);
 
@@ -11215,8 +12391,8 @@ static void tq_input(int dir)
   // stops here and a deferred beat decides what happens, so the move the player
   // just made still gets its own tone and fade first.
   tq_phase = TQ_P_OVER;
-  if (tq_poll_timer) { lv_timer_del(tq_poll_timer); tq_poll_timer = nullptr; }
-  if (tq_step_timer)   lv_timer_del(tq_step_timer);
+  if (tq_poll_timer) { lv_timer_delete(tq_poll_timer); tq_poll_timer = nullptr; }
+  if (tq_step_timer)   lv_timer_delete(tq_step_timer);
   tq_step_timer = lv_timer_create(correct ? tq_win_cb : tq_lose_cb,
                                   cfg.tq_flash_ms + 150, nullptr);
   lv_timer_set_repeat_count(tq_step_timer, 1);
@@ -11280,10 +12456,24 @@ static void tq_poll_cb(lv_timer_t * /*t*/)
   tq_by += (ty - tq_by) * TQ_SMOOTH;
 
   const float r = TQ_BALL_D / 2.0f;
+#if BOARD_ROUND_UI
+  // Round field: keep the ball inside the circular wall
+  {
+    const float ox = tq_bx - (float)TQ_CX, oy = tq_by - (float)TQ_CY;
+    const float lim = (float)TQ_RF - r;
+    const float dd  = ox * ox + oy * oy;
+    if (dd > lim * lim) {
+      const float k = lim / sqrtf(dd);
+      tq_bx = (float)TQ_CX + ox * k;
+      tq_by = (float)TQ_CY + oy * k;
+    }
+  }
+#else
   if (tq_bx < r)                    tq_bx = r;
   if (tq_bx > TQ_FIELD_W - r)       tq_bx = TQ_FIELD_W - r;
   if (tq_by < r)                    tq_by = r;
   if (tq_by > TQ_FIELD_H - r)       tq_by = TQ_FIELD_H - r;
+#endif
 
   const int ix = (int)(tq_bx - r);
   const int iy = (int)(tq_by - r);
@@ -11339,6 +12529,14 @@ static void tq_poll_cb(lv_timer_t * /*t*/)
   // Dominant axis wins, so a corner resolves to one edge rather than whichever
   // happens to be tested first (same rule Snake Letters uses for its heading).
   int hit = -1;
+#if BOARD_ROUND_UI
+  // Round: the wall is the rim. Touching it anywhere counts, and the dominant
+  // axis picks which of the four domes that was.
+  if (d2 >= ((float)TQ_RF - r - TQ_EDGE_TOL) * ((float)TQ_RF - r - TQ_EDGE_TOL)) {
+    if (fabsf(ny) >= fabsf(nx)) hit = (ny < 0) ? TQ_UP   : TQ_DOWN;
+    else                        hit = (nx < 0) ? TQ_LEFT : TQ_RIGHT;
+  }
+#else
   if (fabsf(ny) >= fabsf(nx)) {
     if      (tq_by <= r + TQ_EDGE_TOL)                hit = TQ_UP;
     else if (tq_by >= TQ_FIELD_H - r - TQ_EDGE_TOL)   hit = TQ_DOWN;
@@ -11346,6 +12544,7 @@ static void tq_poll_cb(lv_timer_t * /*t*/)
     if      (tq_bx <= r + TQ_EDGE_TOL)                hit = TQ_LEFT;
     else if (tq_bx >= TQ_FIELD_W - r - TQ_EDGE_TOL)   hit = TQ_RIGHT;
   }
+#endif
   if (hit < 0) return;
 
   tq_armed = false;
@@ -11378,7 +12577,7 @@ static void tq_gesture_cb(lv_event_t * /*e*/)
   if (!tq_running || !tq_swipe_mode || tq_phase != TQ_P_INPUT) return;
 
   int dir;
-  switch (lv_indev_get_gesture_dir(lv_indev_get_act())) {
+  switch (lv_indev_get_gesture_dir(lv_indev_active())) {
     case LV_DIR_TOP:    dir = TQ_UP;    break;
     case LV_DIR_BOTTOM: dir = TQ_DOWN;  break;
     case LV_DIR_LEFT:   dir = TQ_LEFT;  break;
@@ -11394,7 +12593,7 @@ static void tq_tap_cb(lv_event_t *e)
 {
   if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
   if (!tq_running || !tq_swipe_mode || tq_phase != TQ_P_LEVEL) return;
-  if (lv_indev_get_gesture_dir(lv_indev_get_act()) != LV_DIR_NONE) return;  // that was a swipe
+  if (lv_indev_get_gesture_dir(lv_indev_active()) != LV_DIR_NONE) return;  // that was a swipe
   tq_start_round();
 }
 
@@ -11402,7 +12601,7 @@ static void tq_tap_cb(lv_event_t *e)
 static void tq_longpress_cb(lv_event_t *e)
 {
   if (lv_event_get_code(e) != LV_EVENT_LONG_PRESSED) return;
-  if (lv_indev_get_gesture_dir(lv_indev_get_act()) != LV_DIR_NONE) return;
+  if (lv_indev_get_gesture_dir(lv_indev_active()) != LV_DIR_NONE) return;
   apps_longpress_cb(e);
 }
 
@@ -11416,8 +12615,8 @@ static void tq_popup_tap_cb(lv_event_t *e)
 static void tq_popup_longpress_cb(lv_event_t *e)
 {
   if (lv_event_get_code(e) != LV_EVENT_LONG_PRESSED) return;
-  if (lv_indev_get_gesture_dir(lv_indev_get_act()) != LV_DIR_NONE) return;  // a swipe, not a hold
-  lv_indev_wait_release(lv_indev_get_act());
+  if (lv_indev_get_gesture_dir(lv_indev_active()) != LV_DIR_NONE) return;  // a swipe, not a hold
+  lv_indev_wait_release(lv_indev_active());
   tq_stop();                       // apps_carousel_build() reaps the popup below
   app_subphase = 0;
   apps_carousel_build();
@@ -11429,7 +12628,7 @@ static void tq_show_popup()
 
   lv_obj_t *pop = lv_obj_create(apps_cont);
   tq_pop = pop;
-  lv_obj_set_size(pop, 240, 110);
+  lv_obj_set_size(pop, RS(240), RS(110));
   lv_obj_align(pop, LV_ALIGN_CENTER, 0, 0);
   lv_obj_set_style_bg_color(pop, lv_color_make(10, 14, 34), 0);
   lv_obj_set_style_bg_opa(pop, LV_OPA_COVER, 0);
@@ -11450,29 +12649,29 @@ static void tq_show_popup()
     lv_label_set_text(title, "Game Over");
     lv_obj_set_style_text_color(title, lv_color_make(220, 80, 80), 0);
   }
-  lv_obj_set_style_text_font(title, &lv_font_montserrat_14, 0);
-  lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 8);
+  lv_obj_set_style_text_font(title, RF_14, 0);
+  lv_obj_align(title, LV_ALIGN_TOP_MID, 0, RS(8));
 
   // Score line — the level they fell on, and how far they got through it
   lv_obj_t *score_lbl = lv_label_create(pop);
   lv_label_set_text_fmt(score_lbl, "Level %d  (%d/%d)", tq_level, tq_step, tq_moves);
-  lv_obj_set_style_text_font(score_lbl, &lv_font_montserrat_16, 0);
+  lv_obj_set_style_text_font(score_lbl, RF_16, 0);
   lv_obj_set_style_text_color(score_lbl, lv_color_white(), 0);
-  lv_obj_align(score_lbl, LV_ALIGN_CENTER, 0, -8);
+  lv_obj_align(score_lbl, LV_ALIGN_CENTER, 0, RS(-8));
 
   // Best score line
   lv_obj_t *hi_lbl = lv_label_create(pop);
   lv_label_set_text_fmt(hi_lbl, "Best: %d", cfg.tq_high_score);
-  lv_obj_set_style_text_font(hi_lbl, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_text_font(hi_lbl, RF_14, 0);
   lv_obj_set_style_text_color(hi_lbl, lv_color_make(160, 200, 255), 0);
-  lv_obj_align(hi_lbl, LV_ALIGN_CENTER, 0, 16);
+  lv_obj_align(hi_lbl, LV_ALIGN_CENTER, 0, RS(16));
 
   // Hint
   lv_obj_t *hint = lv_label_create(pop);
   lv_label_set_text(hint, "tap: play again  hold: exit");
-  lv_obj_set_style_text_font(hint, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_text_font(hint, RF_HINT, 0);
   lv_obj_set_style_text_color(hint, lv_color_make(80, 80, 120), 0);
-  lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -6);
+  lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, RS(-6));
 }
 
 // ── Build one edge dome ──────────────────────────────────────────────────────
@@ -11520,6 +12719,7 @@ static void tq_build_dome(int dir, int wx, int wy, int ww, int wh,
 // ── Start / restart ToneQuest ────────────────────────────────────────────────
 static void tq_game_start()
 {
+  BOARD_SPEAKER_HOLD(true);   // amp warm for the whole game: no note waits for it
   tq_stop_timers();
   // The popup is raised while tune_play_failure() is still running, so "tap:
   // play again" routinely lands here mid-tune. Cancel it rather than mute it,
@@ -11564,7 +12764,7 @@ static void tq_game_start()
   // rebuilt with every game, so these callbacks cannot accumulate the way one
   // registered on apps_cont itself would.
   lv_obj_t *zone = lv_obj_create(apps_cont);
-  lv_obj_set_size(zone, TQ_FIELD_W, 172);
+  lv_obj_set_size(zone, TQ_FIELD_W, RUI(172, DISP_V_RES));
   lv_obj_set_pos(zone, 0, 0);
   lv_obj_set_style_bg_opa(zone, LV_OPA_TRANSP, 0);
   lv_obj_set_style_border_width(zone, 0, 0);
@@ -11617,24 +12817,37 @@ static void tq_game_start()
   lv_label_set_text(tq_note, tq_swipe_mode ? "tap to begin  .  then swipe"
                              : joy_active() ? "centre the joystick"
                                             : "level the device");
-  lv_obj_set_style_text_font(tq_note, &dejavu_mono_14, 0);
+  lv_obj_set_style_text_font(tq_note, RF_MONOHINT, 0);
   lv_obj_set_style_text_color(tq_note, lv_color_make(120, 130, 170), 0);
   lv_obj_align(tq_note, LV_ALIGN_TOP_MID, 0, TQ_CY + TQ_RING_D / 2 + 8);
 
-  // Status bar: Level (left) / Best (right)
+  // Status bar: Level (left) / Best (right). Round: above and below the
+  // centre ring, clear of the domes.
   tq_lvl_lbl = lv_label_create(apps_cont);
-  lv_obj_set_style_text_font(tq_lvl_lbl, &dejavu_mono_14, 0);
+  lv_obj_set_style_text_font(tq_lvl_lbl, RF_MONO14, 0);
   lv_obj_set_style_text_color(tq_lvl_lbl, lv_color_make(180, 180, 100), 0);
   lv_obj_set_style_text_align(tq_lvl_lbl, LV_TEXT_ALIGN_LEFT, 0);
+#if BOARD_ROUND_UI
+  lv_obj_set_style_text_align(tq_lvl_lbl, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_set_width(tq_lvl_lbl, 240);
+  lv_obj_align(tq_lvl_lbl, LV_ALIGN_CENTER, 0, -128);
+#else
   lv_obj_set_pos(tq_lvl_lbl, 4, TQ_STATUS_Y);
   lv_obj_set_size(tq_lvl_lbl, 160, 16);
+#endif
 
   tq_hi_lbl = lv_label_create(apps_cont);
-  lv_obj_set_style_text_font(tq_hi_lbl, &dejavu_mono_14, 0);
+  lv_obj_set_style_text_font(tq_hi_lbl, RF_MONO14, 0);
   lv_obj_set_style_text_color(tq_hi_lbl, lv_color_make(180, 180, 100), 0);
+#if BOARD_ROUND_UI
+  lv_obj_set_style_text_align(tq_hi_lbl, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_set_width(tq_hi_lbl, 240);
+  lv_obj_align(tq_hi_lbl, LV_ALIGN_CENTER, 0, 128);
+#else
   lv_obj_set_style_text_align(tq_hi_lbl, LV_TEXT_ALIGN_RIGHT, 0);
   lv_obj_set_pos(tq_hi_lbl, 156, TQ_STATUS_Y);
   lv_obj_set_size(tq_hi_lbl, 160, 16);
+#endif
 
   tq_running = true;
   tq_status_refresh();
@@ -11758,10 +12971,17 @@ static void tq_game_start()
 
 // Layout. The field is 320x146 px (status bar below, as in the other games);
 // game art lives on a 160x73 logical grid drawn at 2x.
-#define FJ_FIELD_W         320
-#define FJ_FIELD_H         146
-#define FJ_STATUS_Y        148
-#define FJ_S               2                 // px per logical pixel
+//
+// Round board: the same logical grid drawn at 3x (480x219, a few px wider than
+// the glass) and centred on the disc; the sky and the ground are carried on up
+// and down to the rim, so the whole circle is the cockpit view, and the HUD
+// (minimap, health, round, shield) lives in the sky and ground around it.
+#define FJ_FIELD_W         RUI(320, 480)
+#define FJ_FIELD_H         RUI(146, 219)
+#define FJ_STATUS_Y        148               // LCD only
+#define FJ_S               RUI(2, 3)         // px per logical pixel
+#define FJ_FX              RUI(0, (DISP_H_RES - FJ_FIELD_W) / 2)   // field origin in the view
+#define FJ_FY              RUI(0, (DISP_V_RES - FJ_FIELD_H) / 2)
 #define FJ_LW              160               // logical width
 #define FJ_HORIZON         46                // logical row of the horizon
 #define FJ_JX              16                // original 128-wide x  → 160-wide
@@ -11773,8 +12993,8 @@ static void tq_game_start()
 #define FJ_BRAKE_FACTOR      1.6f            // back-tilt must beat fire thresh by this
 #define FJ_BRAKE_FRAMES      3               // ...for this many frames in a row
 #define FJ_SHIELD_SPEED      0.25f           // shield up: fraction of cruise speed
-#define FJ_SHIELD_R          36              // bubble radius, px
-#define FJ_SHIELD_CY         112             // bubble centre y in the field, px
+#define FJ_SHIELD_R          RUI(36, 54)     // bubble radius, px
+#define FJ_SHIELD_CY         RUI(112, 168)   // bubble centre y in the field, px
 #define FJ_JOY_TURN          0.15f           // stick past this: slow turn
 #define FJ_JOY_TURN_FAST     0.60f           // ...and past this: fast turn
 #define FJ_JOY_BRAKE         0.5f            // stick pulled back past this: brake
@@ -11911,6 +13131,8 @@ static int      fj_phase      = FJ_P_PLAY;
 static bool     fj_running    = false;
 static bool     fj_beat_high  = false;
 static bool     fj_kill_pend  = false;           // an enemy died this frame
+static bool     fj_hurt_pend  = false;           // a hit cost health this frame
+static bool     fj_deflect_pend = false;         // a hit was absorbed by the shield this frame
 static bool     fj_round_pend = false;           // a round was cleared this frame
 static int      fj_shield_left = 0;              // frames of Healing Force Shield remaining
 static int      fj_shield_cool = 0;              // frames until it may be raised again
@@ -11959,8 +13181,15 @@ static const Note FJ_KILL_TUNE[]  = { {NOTE_E5, 50}, {NOTE_A5, 70} };
 static const Note FJ_ROUND_TUNE[] = { {NOTE_C5, 80}, {NOTE_E5, 80}, {NOTE_A5, 160} };
 static const Note FJ_CAL_TUNE[]   = { {NOTE_A4, 50} };
 static const Note FJ_SHIELD_TUNE[] = { {NOTE_C5, 60}, {NOTE_A5, 120} };
+// Taking fire. A short falling "crunch" when a hit costs health; a single
+// high ping when the shield soaked it up. Kept in the 330-1760 Hz band, where
+// the 1.47" boards' passive buzzers still have some output (they are weak
+// below ~300 Hz) and the AMOLED's speaker is clear.
+static const Note FJ_HURT_TUNE[]    = { {587, 30}, {440, 30}, {330, 60} };   // D5 A4 E4
+static const Note FJ_DEFLECT_TUNE[] = { {1760, 25} };                        // A6
 
-// which: 0 = enemy down, 1 = round cleared, 2 = calibration step, 3 = shield up.
+// which: 0 = enemy down, 1 = round cleared, 2 = calibration step, 3 = shield up,
+//        4 = hit taken (health lost), 5 = hit deflected by the shield.
 // Rides the shared async tune player, so the game keeps ticking while it plays.
 static void fj_sfx(int which)
 {
@@ -11970,6 +13199,8 @@ static void fj_sfx(int which)
     case 0:  tune_notes = FJ_KILL_TUNE;  tune_total = 2; break;
     case 1:  tune_notes = FJ_ROUND_TUNE; tune_total = 3; break;
     case 3:  tune_notes = FJ_SHIELD_TUNE; tune_total = 2; break;
+    case 4:  tune_notes = FJ_HURT_TUNE;    tune_total = 3; break;
+    case 5:  tune_notes = FJ_DEFLECT_TUNE; tune_total = 1; break;
     default: tune_notes = FJ_CAL_TUNE;   tune_total = 1; break;
   }
   tune_step  = 0;
@@ -12080,6 +13311,9 @@ static void fj_update()
         if (hit > 0) {
           fj_dmg_acc -= (float)hit;
           fj_health  -= (fj_health > 0) ? hit : 0;
+          fj_hurt_pend = true;
+        } else {
+          fj_deflect_pend = true;     // shield took this one
         }
         e.cool = (uint8_t)(cfg.fj_enemy_fire_interval - 1);
       }
@@ -12210,7 +13444,7 @@ static void fj_tracer(lv_layer_t *layer, int x1, int y1, int x2, int y2, lv_colo
   lv_draw_line_dsc_t l;
   lv_draw_line_dsc_init(&l);
   l.color = c;
-  l.width = 2;
+  l.width = FJ_S;
   l.opa   = LV_OPA_COVER;
   l.p1.x  = fj_ox + (x1 + FJ_JX) * FJ_S;
   l.p1.y  = fj_oy + (y1 + FJ_JY) * FJ_S;
@@ -12226,13 +13460,13 @@ static void fj_draw_compass(lv_layer_t *layer)
   const int cx = FJ_LW / 2;
   const int x0 = cx - FJ_COMPASS_W / 2;
 
-  fj_fill(layer, x0 * FJ_S, 0, x0 * FJ_S + 1, 6 * FJ_S - 1, tick);
-  fj_fill(layer, (x0 + FJ_COMPASS_W) * FJ_S, 0, (x0 + FJ_COMPASS_W) * FJ_S + 1, 6 * FJ_S - 1, tick);
+  fj_fill(layer, x0 * FJ_S, 0, x0 * FJ_S + FJ_S - 1, 6 * FJ_S - 1, tick);
+  fj_fill(layer, (x0 + FJ_COMPASS_W) * FJ_S, 0, (x0 + FJ_COMPASS_W) * FJ_S + FJ_S - 1, 6 * FJ_S - 1, tick);
 
   const int base = (int)((fj_dir * (float)FJ_COMPASS_W) / FJ_PI2);
   for (int i = 0; i < FJ_COMPASS_W; i++) {
     if ((base + i) % 3 == 0)
-      fj_fill(layer, (x0 + i) * FJ_S, 3 * FJ_S, (x0 + i) * FJ_S + 1, 3 * FJ_S + 1, tick);
+      fj_fill(layer, (x0 + i) * FJ_S, 3 * FJ_S, (x0 + i) * FJ_S + FJ_S - 1, 3 * FJ_S + FJ_S - 1, tick);
   }
 
   // The cardinal letter slides along the bar as the heading sweeps its quadrant
@@ -12251,7 +13485,9 @@ static void fj_draw_compass(lv_layer_t *layer)
 
 static void fj_draw_minimap(lv_layer_t *layer)
 {
-  const int mx = 2, my = 4;                           // logical top-left
+  // logical top-left. Round: up in the sky above the compass, centred — the
+  // field's top-left corner is outside the glass there.
+  const int mx = RUI(2, FJ_LW / 2 - FJ_MM_R - 1), my = RUI(4, -28);
   const int d  = (FJ_MM_R * 2 + 1) * FJ_S;
   lv_area_t a;
   a.x1 = fj_ox + mx * FJ_S;  a.y1 = fj_oy + my * FJ_S;
@@ -12269,15 +13505,15 @@ static void fj_draw_minimap(lv_layer_t *layer)
   }
   const lv_color_t cross = lv_color_make(130, 200, 150);
   const int ccx = mx + FJ_MM_R, ccy = my + FJ_MM_R;
-  fj_fill(layer, (ccx - 1) * FJ_S, ccy * FJ_S, (ccx + 1) * FJ_S + 1, ccy * FJ_S + 1, cross);
-  fj_fill(layer, ccx * FJ_S, (ccy - 1) * FJ_S, ccx * FJ_S + 1, (ccy + 1) * FJ_S + 1, cross);
+  fj_fill(layer, (ccx - 1) * FJ_S, ccy * FJ_S, (ccx + 1) * FJ_S + FJ_S - 1, ccy * FJ_S + FJ_S - 1, cross);
+  fj_fill(layer, ccx * FJ_S, (ccy - 1) * FJ_S, ccx * FJ_S + FJ_S - 1, (ccy + 1) * FJ_S + FJ_S - 1, cross);
 
   const lv_color_t red = lv_color_make(255, 70, 70);
   for (int i = 0; i < fj_en_n; i++) {
     const FjEnemy &e = fj_en[i];
     if (!e.mm_vis) continue;
     fj_fill(layer, (mx + e.mmx - 1) * FJ_S, (my + e.mmy - 1) * FJ_S,
-                   (mx + e.mmx - 1) * FJ_S + 1, (my + e.mmy - 1) * FJ_S + 1, red);
+                   (mx + e.mmx - 1) * FJ_S + FJ_S - 1, (my + e.mmy - 1) * FJ_S + FJ_S - 1, red);
   }
 }
 
@@ -12357,8 +13593,8 @@ static void fj_draw_cb(lv_event_t *e)
   lv_obj_t   *obj   = lv_event_get_target_obj(e);
   lv_area_t   oa;
   lv_obj_get_coords(obj, &oa);
-  fj_ox   = oa.x1;
-  fj_oy   = oa.y1;
+  fj_ox   = oa.x1 + FJ_FX;
+  fj_oy   = oa.y1 + FJ_FY;
   fj_clip = layer->_clip_area;
 
   lv_draw_rect_dsc_init(&fj_rd);
@@ -12368,12 +13604,17 @@ static void fj_draw_cb(lv_event_t *e)
   const int hz = FJ_HORIZON * FJ_S;
   const lv_color_t sky[4] = { lv_color_make(8, 14, 46),  lv_color_make(16, 30, 82),
                               lv_color_make(30, 56, 122), lv_color_make(54, 96, 156) };
-  const int band = hz / 4;
+  // Round: the sky starts at the top of the view (above the field) and the
+  // ground runs on to its bottom. LCD: exactly the field.
+  const int top = -FJ_FY;
+  const int bot = RUI(FJ_FIELD_H, DISP_V_RES - FJ_FY) - 1;
+  const int x0  = -FJ_FX, x1 = RUI(FJ_FIELD_W, DISP_H_RES - FJ_FX) - 1;
+  const int band = (hz - top) / 4;
   for (int i = 0; i < 4; i++)
-    fj_fill(layer, 0, i * band, FJ_FIELD_W - 1, (i == 3 ? hz : (i + 1) * band) - 1, sky[i]);
-  fj_fill(layer, 0, hz,      FJ_FIELD_W - 1, hz + 7,            lv_color_make(34, 74, 40));
-  fj_fill(layer, 0, hz + 8,  FJ_FIELD_W - 1, FJ_FIELD_H - 1,    lv_color_make(20, 46, 26));
-  fj_fill(layer, 0, hz - 1,  FJ_FIELD_W - 1, hz,                lv_color_make(150, 180, 205));
+    fj_fill(layer, x0, top + i * band, x1, (i == 3 ? hz : top + (i + 1) * band) - 1, sky[i]);
+  fj_fill(layer, x0, hz,      x1, hz + 7,            lv_color_make(34, 74, 40));
+  fj_fill(layer, x0, hz + 8,  x1, bot,               lv_color_make(20, 46, 26));
+  fj_fill(layer, x0, hz - 1,  x1, hz,                lv_color_make(150, 180, 205));
 
   fj_draw_compass(layer);
   fj_draw_minimap(layer);
@@ -12511,7 +13752,7 @@ static void fj_cal_texts(const char *title, const char *sub)
 
 static void fj_cal_close()
 {
-  if (fj_cal_card) { lv_obj_del(fj_cal_card); fj_cal_card = nullptr; }
+  if (fj_cal_card) { lv_obj_delete(fj_cal_card); fj_cal_card = nullptr; }
   fj_cal_title = fj_cal_sub = nullptr;
 }
 
@@ -12528,8 +13769,8 @@ static void fj_cal_begin()
 
   if (!fj_cal_card && apps_cont) {
     fj_cal_card = lv_obj_create(apps_cont);
-    lv_obj_set_size(fj_cal_card, 250, 84);
-    lv_obj_align(fj_cal_card, LV_ALIGN_CENTER, 0, -6);
+    lv_obj_set_size(fj_cal_card, RS(250), RS(84));
+    lv_obj_align(fj_cal_card, LV_ALIGN_CENTER, 0, RS(-6));
     lv_obj_set_style_bg_color(fj_cal_card, lv_color_make(10, 14, 34), 0);
     lv_obj_set_style_bg_opa(fj_cal_card, LV_OPA_COVER, 0);
     lv_obj_set_style_border_color(fj_cal_card, lv_color_make(120, 160, 220), 0);
@@ -12540,14 +13781,14 @@ static void fj_cal_begin()
     lv_obj_set_clickable(fj_cal_card, false);     // taps fall through to the field
 
     fj_cal_title = lv_label_create(fj_cal_card);
-    lv_obj_set_style_text_font(fj_cal_title, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_font(fj_cal_title, RF_24, 0);
     lv_obj_set_style_text_color(fj_cal_title, lv_color_white(), 0);
-    lv_obj_align(fj_cal_title, LV_ALIGN_CENTER, 0, -14);
+    lv_obj_align(fj_cal_title, LV_ALIGN_CENTER, 0, RS(-14));
 
     fj_cal_sub = lv_label_create(fj_cal_card);
-    lv_obj_set_style_text_font(fj_cal_sub, &dejavu_mono_14, 0);
+    lv_obj_set_style_text_font(fj_cal_sub, RF_MONOHINT, 0);
     lv_obj_set_style_text_color(fj_cal_sub, lv_color_make(120, 200, 140), 0);
-    lv_obj_align(fj_cal_sub, LV_ALIGN_CENTER, 0, 22);
+    lv_obj_align(fj_cal_sub, LV_ALIGN_CENTER, 0, RS(22));
   }
   fj_cal_texts("Hold steady", "calibrating...");
 }
@@ -12634,7 +13875,7 @@ static void fj_cal_step()
 // ══════════════════════════════════════════════════════════════════════════════
 static void fj_over_cb(lv_timer_t *t)
 {
-  lv_timer_del(t);
+  lv_timer_delete(t);
   fj_over_timer = nullptr;
   if (!fj_running) return;
   fj_show_popup();
@@ -12668,8 +13909,19 @@ static void fj_tick_cb(lv_timer_t * /*t*/)
   } else if (fj_phase == FJ_P_PLAY) {
     fj_read_input();
     fj_update();
-    if (fj_kill_pend)  { fj_kill_pend = false;  if (!fj_round_pend) fj_sfx(0); }
-    if (fj_round_pend) { fj_round_pend = false; fj_sfx(1); }
+    // One sound per frame, most important first: round cleared > enemy down
+    // > hit taken > hit deflected. A hit never cuts in on a kill or round
+    // tune that is still playing; the fatal hit is left to the game-over tune.
+    if (fj_round_pend) {
+      fj_sfx(1);
+    } else if (fj_kill_pend) {
+      fj_sfx(0);
+    } else if (fj_hurt_pend && fj_health > 0 && !tune_timer) {
+      fj_sfx(4);
+    } else if (fj_deflect_pend && !tune_timer) {
+      fj_sfx(5);
+    }
+    fj_round_pend = fj_kill_pend = fj_hurt_pend = fj_deflect_pend = false;
     if (fj_health <= 0) fj_on_death();
     fj_prepare_render();
     fj_status_refresh();
@@ -12686,12 +13938,13 @@ static void fj_tick_cb(lv_timer_t * /*t*/)
 // ══════════════════════════════════════════════════════════════════════════════
 static void fj_stop_timers()
 {
-  if (fj_timer)      { lv_timer_del(fj_timer);      fj_timer      = nullptr; }
-  if (fj_over_timer) { lv_timer_del(fj_over_timer); fj_over_timer = nullptr; }
+  if (fj_timer)      { lv_timer_delete(fj_timer);      fj_timer      = nullptr; }
+  if (fj_over_timer) { lv_timer_delete(fj_over_timer); fj_over_timer = nullptr; }
 }
 
 static void fj_stop()
 {
+  BOARD_SPEAKER_HOLD(false);
   const bool was_running = fj_running;
   fj_running = false;
   fj_phase   = FJ_P_PLAY;
@@ -12720,14 +13973,20 @@ static void fj_shield_activate()
 static bool fj_press_on_side()
 {
   lv_point_t p;
-  lv_indev_get_point(lv_indev_get_act(), &p);
-  return (p.x < FJ_FIELD_W / 4) || (p.x >= FJ_FIELD_W - FJ_FIELD_W / 4);
+  lv_indev_get_point(lv_indev_active(), &p);
+#if BOARD_ROUND_UI
+  const int W = DISP_H_RES;   // round-native: apps_cont is the whole panel
+#else
+  p.x -= BOARD_VIEW_X;        // panel -> legacy stage coordinates (0 on the LCD boards)
+  const int W = FJ_FIELD_W;
+#endif
+  return (p.x < W / 4) || (p.x >= W - W / 4);
 }
 
 static void fj_tap_cb(lv_event_t *e)
 {
   if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-  if (lv_indev_get_gesture_dir(lv_indev_get_act()) != LV_DIR_NONE) return;   // a swipe
+  if (lv_indev_get_gesture_dir(lv_indev_active()) != LV_DIR_NONE) return;   // a swipe
   if (fj_press_on_side()) fj_shield_activate();     // left / right 25%
   else                    fj_pause_game();          // centre 50%
 }
@@ -12738,7 +13997,7 @@ static void fj_tap_cb(lv_event_t *e)
 static void fj_longpress_cb(lv_event_t *e)
 {
   if (lv_event_get_code(e) != LV_EVENT_LONG_PRESSED) return;
-  if (lv_indev_get_gesture_dir(lv_indev_get_act()) != LV_DIR_NONE) return;
+  if (lv_indev_get_gesture_dir(lv_indev_active()) != LV_DIR_NONE) return;
   if (fj_press_on_side()) { fj_shield_activate(); return; }
   apps_longpress_cb(e);
 }
@@ -12747,7 +14006,7 @@ static void fj_longpress_cb(lv_event_t *e)
 static void fj_popup_exit_cb(lv_event_t *e)
 {
   if (lv_event_get_code(e) != LV_EVENT_LONG_PRESSED) return;
-  if (lv_indev_get_gesture_dir(lv_indev_get_act()) != LV_DIR_NONE) return;
+  if (lv_indev_get_gesture_dir(lv_indev_active()) != LV_DIR_NONE) return;
   apps_longpress_cb(e);
 }
 
@@ -12766,7 +14025,7 @@ static void fj_popup_tap_cb(lv_event_t *e)
 static lv_obj_t *fj_make_popup(lv_color_t border)
 {
   lv_obj_t *pop = lv_obj_create(apps_cont);
-  lv_obj_set_size(pop, 240, 110);
+  lv_obj_set_size(pop, RS(240), RS(110));
   lv_obj_align(pop, LV_ALIGN_CENTER, 0, 0);
   lv_obj_set_style_bg_color(pop, lv_color_make(10, 14, 34), 0);
   lv_obj_set_style_bg_opa(pop, LV_OPA_COVER, 0);
@@ -12791,28 +14050,28 @@ static void fj_pause_game()
 
   lv_obj_t *t = lv_label_create(fj_pause_pop);
   lv_label_set_text(t, "Paused");
-  lv_obj_set_style_text_font(t, &lv_font_montserrat_24, 0);
+  lv_obj_set_style_text_font(t, RF_24, 0);
   lv_obj_set_style_text_color(t, lv_color_white(), 0);
-  lv_obj_align(t, LV_ALIGN_CENTER, 0, -14);
+  lv_obj_align(t, LV_ALIGN_CENTER, 0, RS(-14));
 
   lv_obj_t *s = lv_label_create(fj_pause_pop);
   lv_label_set_text(s, (imuReady && !joy_active()) ? "tap: resume + recalibrate"
                                                    : "tap: resume");
-  lv_obj_set_style_text_font(s, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_text_font(s, RF_14, 0);
   lv_obj_set_style_text_color(s, lv_color_make(160, 200, 255), 0);
-  lv_obj_align(s, LV_ALIGN_CENTER, 0, 14);
+  lv_obj_align(s, LV_ALIGN_CENTER, 0, RS(14));
 
   lv_obj_t *h = lv_label_create(fj_pause_pop);
   lv_label_set_text(h, "hold: exit");
-  lv_obj_set_style_text_font(h, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_text_font(h, RF_HINT, 0);
   lv_obj_set_style_text_color(h, lv_color_make(80, 80, 120), 0);
-  lv_obj_align(h, LV_ALIGN_BOTTOM_MID, 0, -6);
+  lv_obj_align(h, LV_ALIGN_BOTTOM_MID, 0, RS(-6));
 }
 
 static void fj_resume_game()
 {
   if (!fj_running || fj_phase != FJ_P_PAUSED) return;
-  if (fj_pause_pop) { lv_obj_del(fj_pause_pop); fj_pause_pop = nullptr; }
+  if (fj_pause_pop) { lv_obj_delete(fj_pause_pop); fj_pause_pop = nullptr; }
   // The way the device is held has almost certainly changed while paused
   if (imuReady && !joy_active()) fj_cal_begin();
   else                           fj_phase = FJ_P_PLAY;
@@ -12833,26 +14092,26 @@ static void fj_show_popup()
     lv_label_set_text(title, "GAME OVER");
     lv_obj_set_style_text_color(title, lv_color_make(220, 80, 80), 0);
   }
-  lv_obj_set_style_text_font(title, &lv_font_montserrat_14, 0);
-  lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 8);
+  lv_obj_set_style_text_font(title, RF_14, 0);
+  lv_obj_align(title, LV_ALIGN_TOP_MID, 0, RS(8));
 
   lv_obj_t *score = lv_label_create(fj_pop);
   lv_label_set_text_fmt(score, "survived %d %s", fj_round, fj_round == 1 ? "round" : "rounds");
-  lv_obj_set_style_text_font(score, &lv_font_montserrat_16, 0);
+  lv_obj_set_style_text_font(score, RF_16, 0);
   lv_obj_set_style_text_color(score, lv_color_white(), 0);
-  lv_obj_align(score, LV_ALIGN_CENTER, 0, -8);
+  lv_obj_align(score, LV_ALIGN_CENTER, 0, RS(-8));
 
   lv_obj_t *best = lv_label_create(fj_pop);
   lv_label_set_text_fmt(best, "Best: %d", cfg.fj_high_score);
-  lv_obj_set_style_text_font(best, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_text_font(best, RF_14, 0);
   lv_obj_set_style_text_color(best, lv_color_make(160, 200, 255), 0);
-  lv_obj_align(best, LV_ALIGN_CENTER, 0, 16);
+  lv_obj_align(best, LV_ALIGN_CENTER, 0, RS(16));
 
   lv_obj_t *hint = lv_label_create(fj_pop);
   lv_label_set_text(hint, "tap: play again  hold: exit");
-  lv_obj_set_style_text_font(hint, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_text_font(hint, RF_HINT, 0);
   lv_obj_set_style_text_color(hint, lv_color_make(80, 80, 120), 0);
-  lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -6);
+  lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, RS(-6));
 }
 
 // ── Start / restart ──────────────────────────────────────────────────────────
@@ -12866,6 +14125,7 @@ static lv_obj_t *fj_label(lv_obj_t *parent, const lv_font_t *font, lv_color_t co
 
 static void fj_game_start()
 {
+  BOARD_SPEAKER_HOLD(true);   // AMOLED: amp warm, so short hit/kill sounds play in full
   fj_stop_timers();
   tune_stop();                       // "tap: play again" lands mid-tune
 
@@ -12876,7 +14136,7 @@ static void fj_game_start()
   fj_health    = cfg.fj_health;
   fj_tick      = 0;
   fj_beat_high = false;
-  fj_kill_pend = fj_round_pend = false;
+  fj_kill_pend = fj_round_pend = fj_hurt_pend = fj_deflect_pend = false;
   fj_fire_hold = 0;
   fj_brake_cnt = 0;
   fj_shield_left = 0;  fj_shield_cool = 0;  fj_heal_acc = 0.0f;  fj_dmg_acc = 0.0f;
@@ -12894,7 +14154,7 @@ static void fj_game_start()
   // Touch layer at the bottom of the z-order: tap pauses, hold exits. Nothing
   // above it is clickable, so every press lands here.
   lv_obj_t *zone = lv_obj_create(apps_cont);
-  lv_obj_set_size(zone, 320, 172);
+  lv_obj_set_size(zone, RUI(320, DISP_H_RES), RUI(172, DISP_V_RES));
   lv_obj_set_pos(zone, 0, 0);
   lv_obj_set_style_bg_opa(zone, LV_OPA_TRANSP, 0);
   lv_obj_set_style_border_width(zone, 0, 0);
@@ -12906,7 +14166,7 @@ static void fj_game_start()
 
   // The field
   fj_view = lv_obj_create(apps_cont);
-  lv_obj_set_size(fj_view, FJ_FIELD_W, FJ_FIELD_H);
+  lv_obj_set_size(fj_view, RUI(FJ_FIELD_W, DISP_H_RES), RUI(FJ_FIELD_H, DISP_V_RES));
   lv_obj_set_pos(fj_view, 0, 0);
   lv_obj_set_style_bg_opa(fj_view, LV_OPA_TRANSP, 0);
   lv_obj_set_style_border_width(fj_view, 0, 0);
@@ -12917,22 +14177,34 @@ static void fj_game_start()
   lv_obj_add_event_cb(fj_view, fj_draw_cb, LV_EVENT_DRAW_MAIN, nullptr);
 
   // Banner and first-round controls hint
-  fj_banner = fj_label(apps_cont, &lv_font_montserrat_24, lv_color_white());
-  lv_obj_align(fj_banner, LV_ALIGN_TOP_MID, 0, 34);
+  fj_banner = fj_label(apps_cont, RF_24, lv_color_white());
+  lv_obj_align(fj_banner, RUI(LV_ALIGN_TOP_MID, LV_ALIGN_CENTER), 0, RUI(34, -58));
   lv_label_set_text(fj_banner, "ROUND 1");
 
-  fj_hint = fj_label(apps_cont, &dejavu_mono_14, lv_color_make(255, 235, 140));
+  fj_hint = fj_label(apps_cont, RF_MONOHINT, lv_color_make(255, 235, 140));
   lv_obj_set_style_text_align(fj_hint, LV_TEXT_ALIGN_CENTER, 0);
   lv_label_set_text(fj_hint, joy_active() ? "stick: steer . push up: fire\nclick / tap sides: shield"
                                           : "tilt: steer . forward: fire\ntap sides: shield");
-  lv_obj_align(fj_hint, LV_ALIGN_TOP_MID, 0, 58);
+  lv_obj_align(fj_hint, RUI(LV_ALIGN_TOP_MID, LV_ALIGN_CENTER), 0, RUI(58, -14));
 
-  fj_sh_lbl = fj_label(apps_cont, &dejavu_mono_14, lv_color_make(150, 235, 255));
+  fj_sh_lbl = fj_label(apps_cont, RF_MONO14, lv_color_make(150, 235, 255));
   lv_label_set_text(fj_sh_lbl, "");
-  lv_obj_align(fj_sh_lbl, LV_ALIGN_TOP_MID, 0, 18);
+  lv_obj_align(fj_sh_lbl, RUI(LV_ALIGN_TOP_MID, LV_ALIGN_CENTER), 0, RUI(18, 192));
   lv_obj_set_hidden(fj_sh_lbl, true);
 
   // Status bar: Health (left) / Round + Best (right)
+#if BOARD_ROUND_UI
+  // Round: stacked in the ground below the field, centred
+  fj_hp_lbl = fj_label(apps_cont, RF_MONO14, lv_color_make(90, 210, 120));
+  lv_obj_set_style_text_align(fj_hp_lbl, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_set_width(fj_hp_lbl, 300);
+  lv_obj_align(fj_hp_lbl, LV_ALIGN_CENTER, 0, 130);
+
+  fj_rd_lbl = fj_label(apps_cont, RF_MONO14, lv_color_make(180, 180, 100));
+  lv_obj_set_style_text_align(fj_rd_lbl, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_set_width(fj_rd_lbl, 300);
+  lv_obj_align(fj_rd_lbl, LV_ALIGN_CENTER, 0, 160);
+#else
   fj_hp_lbl = fj_label(apps_cont, &dejavu_mono_14, lv_color_make(90, 210, 120));
   lv_obj_set_style_text_align(fj_hp_lbl, LV_TEXT_ALIGN_LEFT, 0);
   lv_obj_set_pos(fj_hp_lbl, 4, FJ_STATUS_Y);
@@ -12942,6 +14214,7 @@ static void fj_game_start()
   lv_obj_set_style_text_align(fj_rd_lbl, LV_TEXT_ALIGN_RIGHT, 0);
   lv_obj_set_pos(fj_rd_lbl, 146, FJ_STATUS_Y);
   lv_obj_set_size(fj_rd_lbl, 170, 16);
+#endif
 
   fj_running = true;
   fj_phase   = FJ_P_PLAY;
@@ -12958,6 +14231,790 @@ static void fj_game_start()
 //  END FIGHTER JET
 // ══════════════════════════════════════════════════════════════════════════════
 
+// ══════════════════════════════════════════════════════════════════════════════
+//  MATH. RIGHT?  (apps_idx == APP_IDX_MATH)
+//
+//  A sum appears with an answer that is sometimes right and sometimes wrong:
+//
+//      Score: 4            21s            Best: 9     ← status bar
+//      ▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬                      ← time left, shrinking
+//
+//                     9 + 5 = 13
+//
+//      < X               swipe or tilt              ✓ >
+//
+//  Say whether it is right before the per-exercise countdown (cfg.mr_seconds)
+//  runs out. Right answer → +1 and the next sum. Wrong answer or timeout →
+//  game over. There is no win state; the score is the run of correct answers,
+//  and each mode keeps its own best ([math] high_score / hard_high_score).
+//
+//  Modes (picked on the shared GAME MODE CAROUSEL):
+//    Easy — + and -, results below cfg.mr_easy_max (default 20).
+//    Hard — + and - below cfg.mr_hard_add_max, plus x and / from the times
+//           tables up to cfg.mr_table_max. Divisions always come out whole.
+//
+//  Input — all three are live together, whichever the board has:
+//    SWIPE    right = right, left = wrong. Every board.
+//    TILT     C6 with an IMU. Same axis and sign as the brightness tilt:
+//             accelY < 0 is a tilt to the right. Leaning past tilt_percent
+//             answers; the device then has to come back towards level before
+//             the next sum accepts a tilt, so one held lean cannot answer two.
+//    JOYSTICK S3 with "Extra Games" on. Push right/left, same re-arm rule.
+//             The stick button pauses / resumes / restarts (joy_click_dispatch).
+//  Tap pauses (the sum is hidden while paused), long-press exits.
+//
+//  Wrong answers shown are deliberately plausible: off by 1-3 for + and -,
+//  a neighbouring table fact (off by one of the factors) for x, off by 1-2
+//  for /. Never negative, and in Easy never at or past the result cap, so the
+//  size of a number never gives the answer away.
+//
+//  The high score is written to config.ini once per game (at game over or on
+//  exit), never per answer, to keep flash/SD writes down.
+// ══════════════════════════════════════════════════════════════════════════════
+
+#define MR_STATUS_Y       2    // px — status bar at the TOP for this game
+#define MR_BAR_X          4
+#define MR_BAR_Y         21
+#define MR_BAR_W        312
+#define MR_BAR_H          4
+#define MR_POLL_MS       40    // ms — countdown + tilt/stick, ~25 Hz
+#define MR_SETTLE_MS    300    // ms after a new sum before a lean can answer it
+#define MR_NOTE_MS     1000    // ms a lean may stay un-re-armed before we nag
+#define MR_REARM_F     0.5f    // lean (fraction of the answer threshold) that re-arms
+#define MR_JOY_PUSH    0.6f    // stick deflection that answers (same as carousel paging)
+#define MR_OK_MS        450    // ms of green flash after a correct answer
+#define MR_OVER_MS     1800    // ms the reveal stays readable before the popup
+#define MR_WARN_SEC       5    // last seconds tick and turn red
+#define MR_EQ_MAX_W     304    // px — wider than this drops to the 24 px font
+
+enum { MR_P_ASK = 0, MR_P_FEEDBACK, MR_P_OVER };
+enum { MR_OP_ADD = 0, MR_OP_SUB, MR_OP_MUL, MR_OP_DIV };
+static const char MR_OP_CH[4] = { '+', '-', 'x', '/' };
+
+// mr_mode is declared ahead of the GAME MODE CAROUSEL, which owns it.
+static bool mr_running     = false;
+static bool mr_paused      = false;
+static bool mr_resume_next = false;   // paused during the green flash: next sum on resume
+static bool mr_beat_high   = false;   // this run set a new record
+static bool mr_high_dirty  = false;   // record changed but not yet written to config.ini
+static int  mr_phase       = MR_P_ASK;
+static int  mr_score       = 0;
+
+// The current exercise
+static int  mr_a = 0, mr_b = 0, mr_op = MR_OP_ADD;
+static int  mr_result = 0;            // the true answer
+static int  mr_shown  = 0;            // the answer on screen
+static bool mr_truth  = true;         // mr_shown == mr_result
+static int  mr_last_a = -1, mr_last_b = -1, mr_last_op = -1;
+static bool mr_last_truth = false;
+static int  mr_truth_run  = 0;        // consecutive sums with the same truth value
+
+// Countdown
+static uint32_t mr_ask_t0       = 0;  // millis() the current sum appeared (or resumed)
+static uint32_t mr_deadline     = 0;  // millis() it times out
+static uint32_t mr_remaining_ms = 0;  // banked while paused
+static int      mr_shown_sec    = -1; // last second count drawn
+static int      mr_bar_px       = -1; // last bar width drawn
+static int      mr_bar_tint     = -1; // 0 green, 1 amber, 2 red
+
+// Lean input (tilt or stick)
+static bool mr_armed      = false;
+static int  mr_note_state = -1;       // 0 = input hint, 1 = "level the device"
+
+static lv_obj_t   *mr_score_lbl  = nullptr;
+static lv_obj_t   *mr_time_lbl   = nullptr;
+static lv_obj_t   *mr_hi_lbl     = nullptr;
+static lv_obj_t   *mr_bar        = nullptr;
+static lv_obj_t   *mr_eq_lbl     = nullptr;
+static lv_obj_t   *mr_fix_lbl    = nullptr;   // reveal line under the sum at game over
+static lv_obj_t   *mr_left_lbl   = nullptr;
+static lv_obj_t   *mr_right_lbl  = nullptr;
+static lv_obj_t   *mr_note_lbl   = nullptr;
+static lv_obj_t   *mr_pop        = nullptr;   // game-over popup
+static lv_obj_t   *mr_pause_pop  = nullptr;
+static lv_timer_t *mr_poll_timer = nullptr;
+static lv_timer_t *mr_step_timer = nullptr;   // one-shot: next sum / game-over popup
+static lv_timer_t *mr_beep_timer = nullptr;   // one-shot: silence a beep
+
+static void mr_ask(void);
+static void mr_pause_game(void);
+static void mr_resume_game(void);
+
+// Best score of the mode being played
+static int &mr_high()
+{
+  return mr_mode == GM_MODE_HARD ? cfg.mr_hard_high_score : cfg.mr_high_score;
+}
+
+// Results of + and - stay below this
+static int mr_add_max()
+{
+  return mr_mode == GM_MODE_HARD ? cfg.mr_hard_add_max : cfg.mr_easy_max;
+}
+
+// ── Beeps ────────────────────────────────────────────────────────────────────
+// Non-blocking, with a kept handle so a pending "off" can be cancelled before a
+// tune takes the buzzer (otherwise it would cut the tune's first note short).
+static void mr_beep_cancel()
+{
+  if (mr_beep_timer) { lv_timer_delete(mr_beep_timer); mr_beep_timer = nullptr; }
+}
+
+static void mr_beep_off_cb(lv_timer_t *t)
+{
+  lv_timer_delete(t);
+  mr_beep_timer = nullptr;
+  BOARD_BUZZER_WRITE(0);
+  BOARD_BUZZER_FREQ(2000);   // restore alarm freq
+}
+
+static void mr_beep(int freq, int ms)
+{
+  if (!cfg.menu_sounds) return;
+  if (tune_timer) return;                     // never trample a tune in progress
+  mr_beep_cancel();
+  BOARD_BUZZER_FREQ(freq);
+  BOARD_BUZZER_WRITE(80);
+  mr_beep_timer = lv_timer_create(mr_beep_off_cb, ms, nullptr);
+  lv_timer_set_repeat_count(mr_beep_timer, 1);
+}
+
+// ── Persist the record (once per game, not per answer) ───────────────────────
+static void mr_flush_high()
+{
+  if (!mr_high_dirty) return;
+  mr_high_dirty = false;
+  save_config();
+}
+
+// ── Exercise generator ───────────────────────────────────────────────────────
+static int mr_wrong_answer()
+{
+  // Upper bound (exclusive) for a believable wrong answer. + and - must stay
+  // under the same cap as the real results, or "21" in Easy would be a giveaway.
+  const int lim = (mr_op <= MR_OP_SUB) ? mr_add_max() : 1000;
+  const int lo  = (mr_op <= MR_OP_SUB) ? 0 : 1;
+
+  for (int tries = 0; tries < 12; tries++) {
+    int d;
+    switch (mr_op) {
+      case MR_OP_MUL: {
+        const int k = random(4);
+        d = (k == 0) ? mr_a : (k == 1) ? mr_b : (k == 2) ? (int)random(1, 3) : 10;
+        break;
+      }
+      case MR_OP_DIV:
+        d = random(1, 3);
+        break;
+      default:
+        d = random(1, 4);
+        if (lim > 30 && random(5) == 0) d = 10;   // the classic tens slip
+        break;
+    }
+    if (random(2)) d = -d;
+    const int c = mr_result + d;
+    if (d == 0 || c == mr_result || c < lo || c >= lim) continue;
+    return c;
+  }
+  return (mr_result + 1 < lim) ? mr_result + 1 : mr_result - 1;
+}
+
+static void mr_new_problem()
+{
+  const int nops = (mr_mode == GM_MODE_HARD) ? 4 : 2;
+  const int amax = mr_add_max();
+  const int tmax = cfg.mr_table_max;
+
+  for (int tries = 0; tries < 4; tries++) {
+    mr_op = random(nops);
+    switch (mr_op) {
+      case MR_OP_ADD:
+        mr_result = random(2, amax);              // 2 .. amax-1
+        mr_a      = random(1, mr_result);         // both operands >= 1
+        mr_b      = mr_result - mr_a;
+        break;
+      case MR_OP_SUB:
+        mr_a      = random(1, amax);              // 1 .. amax-1
+        mr_b      = random(1, mr_a + 1);          // result 0 .. a-1
+        mr_result = mr_a - mr_b;
+        break;
+      case MR_OP_MUL:
+        mr_a      = random(2, tmax + 1);
+        mr_b      = random(1, tmax + 1);
+        if (random(2)) { int t = mr_a; mr_a = mr_b; mr_b = t; }
+        mr_result = mr_a * mr_b;
+        break;
+      default:                                    // MR_OP_DIV — always whole
+        mr_result = random(1, tmax + 1);
+        mr_b      = random(2, tmax + 1);
+        mr_a      = mr_result * mr_b;
+        break;
+    }
+    if (!(mr_op == mr_last_op && mr_a == mr_last_a && mr_b == mr_last_b)) break;
+  }
+  mr_last_op = mr_op; mr_last_a = mr_a; mr_last_b = mr_b;
+
+  // 50/50, but never more than three of the same in a row — a long streak
+  // reads as a pattern and invites guessing.
+  bool truth = random(2);
+  if (mr_truth_run >= 3 && truth == mr_last_truth) truth = !truth;
+  mr_truth_run  = (truth == mr_last_truth) ? mr_truth_run + 1 : 1;
+  mr_last_truth = truth;
+
+  mr_truth = truth;
+  mr_shown = truth ? mr_result : mr_wrong_answer();
+}
+
+// ── Drawing ──────────────────────────────────────────────────────────────────
+static void mr_status_refresh()
+{
+  if (mr_score_lbl) lv_label_set_text_fmt(mr_score_lbl, "Score: %d", mr_score);
+  if (mr_hi_lbl)    lv_label_set_text_fmt(mr_hi_lbl,    "Best: %d",  mr_high());
+}
+
+static void mr_show_equation(lv_color_t col)
+{
+  if (!mr_eq_lbl) return;
+  char buf[32];
+  snprintf(buf, sizeof(buf), "%d %c %d = %d", mr_a, MR_OP_CH[mr_op], mr_b, mr_shown);
+  lv_obj_set_style_text_font(mr_eq_lbl, &lv_font_montserrat_48, 0);
+  lv_label_set_text(mr_eq_lbl, buf);
+  // The widest sums ("12 x 12 = 144") fit at 48 px with a few pixels to spare;
+  // measure anyway so a config at its limits can never clip.
+  lv_obj_update_layout(mr_eq_lbl);
+  if (lv_obj_get_width(mr_eq_lbl) > MR_EQ_MAX_W)
+    lv_obj_set_style_text_font(mr_eq_lbl, &lv_font_montserrat_24, 0);
+  lv_obj_set_style_text_color(mr_eq_lbl, col, 0);
+  lv_obj_align(mr_eq_lbl, LV_ALIGN_CENTER, 0, -8);
+}
+
+// 0 = neither, -1 = "wrong" side lit, +1 = "right" side lit
+static void mr_sides(int lit)
+{
+  if (mr_left_lbl)
+    lv_obj_set_style_text_color(mr_left_lbl,
+      lit < 0 ? lv_color_make(255, 90, 90) : lv_color_make(150, 60, 60), 0);
+  if (mr_right_lbl)
+    lv_obj_set_style_text_color(mr_right_lbl,
+      lit > 0 ? lv_color_make(90, 255, 120) : lv_color_make(60, 150, 80), 0);
+}
+
+static const char *mr_note_text(int state)
+{
+  if (state == 1) return joy_active() ? "centre the stick" : "level the device";
+  if (joy_active()) return "swipe or push";
+  if (imuReady)     return "swipe or tilt";
+  return "swipe";
+}
+
+static void mr_note_set(int state)
+{
+  if (state == mr_note_state || !mr_note_lbl) return;
+  mr_note_state = state;
+  lv_label_set_text(mr_note_lbl, mr_note_text(state));
+  lv_obj_set_style_text_color(mr_note_lbl,
+    state ? lv_color_make(230, 180, 80) : lv_color_make(90, 95, 130), 0);
+}
+
+// Second counter + shrinking bar. Only touches LVGL when something visible
+// changes, since this runs 25 times a second.
+static void mr_time_refresh(uint32_t remaining_ms)
+{
+  const uint32_t total = (uint32_t)cfg.mr_seconds * 1000u;
+  if (remaining_ms > total) remaining_ms = total;
+
+  const int sec = (int)((remaining_ms + 999) / 1000);
+  if (sec != mr_shown_sec) {
+    // Tick the last few seconds — only on a real count-down step, not on the
+    // first draw of a sum or a redraw after resume.
+    const bool tick = (mr_shown_sec > 0 && sec < mr_shown_sec &&
+                       sec > 0 && sec <= MR_WARN_SEC && mr_phase == MR_P_ASK);
+    mr_shown_sec = sec;
+    if (mr_time_lbl) {
+      lv_label_set_text_fmt(mr_time_lbl, "%ds", sec);
+      lv_obj_set_style_text_color(mr_time_lbl,
+        sec <= MR_WARN_SEC ? lv_color_make(255, 90, 90) : lv_color_make(210, 210, 230), 0);
+    }
+    if (tick) mr_beep(NOTE_A5, 35);
+  }
+
+  if (!mr_bar) return;
+  const int px = (int)(((uint64_t)MR_BAR_W * remaining_ms) / (total ? total : 1));
+  if (px != mr_bar_px) {
+    mr_bar_px = px;
+    lv_obj_set_width(mr_bar, px > 0 ? px : 0);
+  }
+  const int tint = (remaining_ms * 2 > total) ? 0 : (remaining_ms * 5 > total) ? 1 : 2;
+  if (tint != mr_bar_tint) {
+    mr_bar_tint = tint;
+    lv_obj_set_style_bg_color(mr_bar,
+      tint == 0 ? lv_color_make(70, 200, 110)
+    : tint == 1 ? lv_color_make(240, 180, 40)
+                : lv_color_make(235, 70, 70), 0);
+  }
+}
+
+// ── Timers ───────────────────────────────────────────────────────────────────
+static void mr_stop_timers()
+{
+  if (mr_poll_timer) { lv_timer_delete(mr_poll_timer); mr_poll_timer = nullptr; }
+  if (mr_step_timer) { lv_timer_delete(mr_step_timer); mr_step_timer = nullptr; }
+  mr_beep_cancel();
+}
+
+// ── Stop (apps_close / apps_longpress_cb / mode carousel) ────────────────────
+static void mr_stop()
+{
+  BOARD_SPEAKER_HOLD(false);
+  const bool was_running = mr_running;
+  mr_flush_high();                  // a record set before a mid-game exit still counts
+  mr_running     = false;
+  mr_paused      = false;
+  mr_resume_next = false;
+  mr_phase       = MR_P_ASK;
+  mr_stop_timers();
+  // Same reason as tq_stop(): a game-over tune runs on the shared tune_timer.
+  if (was_running) tune_stop();
+  mr_score_lbl = mr_time_lbl = mr_hi_lbl = nullptr;
+  mr_bar = mr_eq_lbl = mr_fix_lbl = nullptr;
+  mr_left_lbl = mr_right_lbl = mr_note_lbl = nullptr;
+  mr_pop = mr_pause_pop = nullptr;
+}
+
+static void mr_exit_to_carousel()
+{
+  lv_indev_wait_release(lv_indev_active());
+  mr_stop();                        // apps_carousel_build() reaps the objects
+  app_subphase = 0;
+  apps_carousel_build();
+}
+
+// ── Game-over popup ──────────────────────────────────────────────────────────
+static void mr_popup_tap_cb(lv_event_t *e)
+{
+  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  if (lv_indev_get_gesture_dir(lv_indev_active()) != LV_DIR_NONE) return;  // a swipe
+  mr_game_start();
+}
+
+static void mr_popup_longpress_cb(lv_event_t *e)
+{
+  if (lv_event_get_code(e) != LV_EVENT_LONG_PRESSED) return;
+  if (lv_indev_get_gesture_dir(lv_indev_active()) != LV_DIR_NONE) return;  // a swipe
+  mr_exit_to_carousel();
+}
+
+static lv_obj_t *mr_popup_box(lv_event_cb_t tap_cb, lv_event_cb_t hold_cb)
+{
+  lv_obj_t *pop = lv_obj_create(apps_cont);
+  lv_obj_set_size(pop, 240, 110);
+  lv_obj_align(pop, LV_ALIGN_CENTER, 0, 6);
+  lv_obj_set_style_bg_color(pop, lv_color_make(10, 14, 34), 0);
+  lv_obj_set_style_bg_opa(pop, LV_OPA_COVER, 0);
+  lv_obj_set_style_border_color(pop, lv_color_make(120, 160, 220), 0);
+  lv_obj_set_style_border_width(pop, 2, 0);
+  lv_obj_set_style_radius(pop, 8, 0);
+  lv_obj_set_style_pad_all(pop, 0, 0);
+  lv_obj_set_scrollable(pop, false);
+  lv_obj_add_event_cb(pop, tap_cb,  LV_EVENT_CLICKED,      nullptr);
+  lv_obj_add_event_cb(pop, hold_cb, LV_EVENT_LONG_PRESSED, nullptr);
+  return pop;
+}
+
+static void mr_show_popup_cb(lv_timer_t *t)
+{
+  lv_timer_delete(t);
+  mr_step_timer = nullptr;
+  if (!mr_running || !apps_cont || mr_pop) return;
+
+  lv_obj_t *pop = mr_popup_box(mr_popup_tap_cb, mr_popup_longpress_cb);
+  mr_pop = pop;
+
+  lv_obj_t *title = lv_label_create(pop);
+  if (mr_beat_high) {
+    lv_label_set_text(title, "New High Score!");
+    lv_obj_set_style_text_color(title, lv_color_make(255, 220, 60), 0);
+  } else {
+    lv_label_set_text(title, "Game Over");
+    lv_obj_set_style_text_color(title, lv_color_make(220, 80, 80), 0);
+  }
+  lv_obj_set_style_text_font(title, &lv_font_montserrat_14, 0);
+  lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 8);
+
+  lv_obj_t *score_lbl = lv_label_create(pop);
+  lv_label_set_text_fmt(score_lbl, "Score: %d", mr_score);
+  lv_obj_set_style_text_font(score_lbl, &lv_font_montserrat_16, 0);
+  lv_obj_set_style_text_color(score_lbl, lv_color_white(), 0);
+  lv_obj_align(score_lbl, LV_ALIGN_CENTER, 0, -8);
+
+  lv_obj_t *hi_lbl = lv_label_create(pop);
+  lv_label_set_text_fmt(hi_lbl, "Best: %d", mr_high());
+  lv_obj_set_style_text_font(hi_lbl, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_text_color(hi_lbl, lv_color_make(160, 200, 255), 0);
+  lv_obj_align(hi_lbl, LV_ALIGN_CENTER, 0, 16);
+
+  lv_obj_t *hint = lv_label_create(pop);
+  lv_label_set_text(hint, "tap: play again  hold: exit");
+  lv_obj_set_style_text_font(hint, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_text_color(hint, lv_color_make(80, 80, 120), 0);
+  lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -6);
+}
+
+// ── Pause popup ──────────────────────────────────────────────────────────────
+static void mr_pause_tap_cb(lv_event_t *e)
+{
+  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  if (lv_indev_get_gesture_dir(lv_indev_active()) != LV_DIR_NONE) return;  // a swipe
+  mr_resume_game();
+}
+
+static void mr_pause_longpress_cb(lv_event_t *e)
+{
+  if (lv_event_get_code(e) != LV_EVENT_LONG_PRESSED) return;
+  if (lv_indev_get_gesture_dir(lv_indev_active()) != LV_DIR_NONE) return;  // a swipe
+  mr_exit_to_carousel();
+}
+
+static void mr_pause_game()
+{
+  if (!mr_running || mr_paused || mr_phase == MR_P_OVER || !apps_cont) return;
+  mr_paused = true;
+
+  if (mr_phase == MR_P_ASK) {
+    const int32_t rem = (int32_t)(mr_deadline - millis());
+    mr_remaining_ms = rem > 0 ? (uint32_t)rem : 0;
+  } else {                                   // mid green flash
+    if (mr_step_timer) { lv_timer_delete(mr_step_timer); mr_step_timer = nullptr; }
+    mr_resume_next = true;
+  }
+  mr_beep_cancel();
+  BOARD_BUZZER_WRITE(0);
+  // No thinking time while paused: the sum goes away until play resumes.
+  if (mr_eq_lbl) lv_obj_set_hidden(mr_eq_lbl, true);
+
+  lv_obj_t *pop = mr_popup_box(mr_pause_tap_cb, mr_pause_longpress_cb);
+  mr_pause_pop = pop;
+
+  lv_obj_t *title = lv_label_create(pop);
+  lv_label_set_text(title, "Paused");
+  lv_obj_set_style_text_color(title, lv_color_make(160, 200, 255), 0);
+  lv_obj_set_style_text_font(title, &lv_font_montserrat_14, 0);
+  lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 8);
+
+  lv_obj_t *score_lbl = lv_label_create(pop);
+  lv_label_set_text_fmt(score_lbl, "Score: %d", mr_score);
+  lv_obj_set_style_text_font(score_lbl, &lv_font_montserrat_16, 0);
+  lv_obj_set_style_text_color(score_lbl, lv_color_white(), 0);
+  lv_obj_align(score_lbl, LV_ALIGN_CENTER, 0, 4);
+
+  lv_obj_t *hint = lv_label_create(pop);
+  lv_label_set_text(hint, "tap: continue  hold: exit");
+  lv_obj_set_style_text_font(hint, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_text_color(hint, lv_color_make(80, 80, 120), 0);
+  lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -6);
+}
+
+static void mr_resume_game()
+{
+  if (!mr_running || !mr_paused) return;
+  if (mr_pause_pop) { lv_obj_delete(mr_pause_pop); mr_pause_pop = nullptr; }
+  mr_paused = false;
+  if (mr_eq_lbl) lv_obj_set_hidden(mr_eq_lbl, false);
+
+  if (mr_resume_next) {
+    mr_resume_next = false;
+    mr_ask();
+    return;
+  }
+  // Same sum, the time it had left. A lean has to re-arm, so a device that
+  // was set down tilted cannot answer the moment play resumes.
+  const uint32_t now = millis();
+  mr_ask_t0    = now;
+  mr_deadline  = now + mr_remaining_ms;
+  mr_armed     = false;
+  mr_shown_sec = -1;
+  mr_time_refresh(mr_remaining_ms);
+}
+
+// ── Answer handling ──────────────────────────────────────────────────────────
+static void mr_next_cb(lv_timer_t *t)
+{
+  lv_timer_delete(t);
+  mr_step_timer = nullptr;
+  if (!mr_running || mr_paused) return;
+  mr_ask();
+}
+
+static void mr_fail(bool timeout)
+{
+  mr_phase = MR_P_OVER;
+  mr_show_equation(lv_color_make(255, 80, 80));
+  mr_note_set(0);
+
+  if (mr_fix_lbl) {
+    char buf[48];
+    if (mr_truth)
+      snprintf(buf, sizeof(buf), "%sIt was right!", timeout ? "Time's up!  " : "");
+    else
+      snprintf(buf, sizeof(buf), "%s%d %c %d = %d", timeout ? "Time's up!  " : "Oops!  ",
+               mr_a, MR_OP_CH[mr_op], mr_b, mr_result);
+    lv_label_set_text(mr_fix_lbl, buf);
+    lv_obj_set_hidden(mr_fix_lbl, false);
+  }
+
+  mr_flush_high();
+  mr_beep_cancel();
+  if (mr_beat_high) tune_play_success();
+  else              tune_play_failure();
+
+  if (mr_step_timer) lv_timer_delete(mr_step_timer);
+  mr_step_timer = lv_timer_create(mr_show_popup_cb, MR_OVER_MS, nullptr);
+  lv_timer_set_repeat_count(mr_step_timer, 1);
+}
+
+static void mr_answer(bool said_right)
+{
+  if (!mr_running || mr_paused || mr_phase != MR_P_ASK) return;
+
+  mr_sides(said_right ? +1 : -1);
+  if (said_right != mr_truth) { mr_fail(false); return; }
+
+  mr_score++;
+  if (mr_score > mr_high()) {
+    mr_high()     = mr_score;
+    mr_beat_high  = true;
+    mr_high_dirty = true;
+  }
+  mr_status_refresh();
+
+  mr_phase = MR_P_FEEDBACK;
+  mr_show_equation(lv_color_make(90, 230, 120));
+  mr_beep(NOTE_HI, 70);
+
+  if (mr_step_timer) lv_timer_delete(mr_step_timer);
+  mr_step_timer = lv_timer_create(mr_next_cb, MR_OK_MS, nullptr);
+  lv_timer_set_repeat_count(mr_step_timer, 1);
+}
+
+// ── Show the next sum ────────────────────────────────────────────────────────
+static void mr_ask()
+{
+  if (!mr_running) return;
+  mr_new_problem();
+
+  const uint32_t total = (uint32_t)cfg.mr_seconds * 1000u;
+  mr_phase     = MR_P_ASK;
+  mr_armed     = false;
+  mr_ask_t0    = millis();
+  mr_deadline  = mr_ask_t0 + total;
+  mr_shown_sec = -1;
+  mr_bar_px    = -1;
+  mr_bar_tint  = -1;
+
+  mr_show_equation(lv_color_white());
+  if (mr_fix_lbl) lv_obj_set_hidden(mr_fix_lbl, true);
+  mr_sides(0);
+  mr_time_refresh(total);
+}
+
+// ── Lean reading: +1.0 or more = answered "right", -1.0 or less = "wrong" ────
+// Returns false when there is no tilt/stick to read (swipes still work).
+static bool mr_read_lean(float *out)
+{
+#if BOARD_HAS_JOYSTICK
+  if (joy_active()) {
+    *out = joy_x() / MR_JOY_PUSH;            // screen convention: +x = right
+    return true;
+  }
+#endif
+  if (!imuReady) return false;
+  imu.update();
+  imu.getAccel(&accelData); BOARD_IMU_REMAP(accelData);
+  // accelY < 0 is a tilt to the right — the same sign the brightness tilt uses
+  // (and pairs with swipe right), so "right" means the same thing everywhere.
+  float n = -accelData.accelY / ((float)cfg.mr_tilt_percent / 100.0f);
+  if (cfg.mr_invert_tilt) n = -n;
+  *out = n;
+  return true;
+}
+
+// ── Countdown + lean tick ────────────────────────────────────────────────────
+static void mr_poll_cb(lv_timer_t * /*t*/)
+{
+  if (!mr_running || mr_paused || !apps_cont || mr_phase != MR_P_ASK) return;
+
+  const uint32_t now = millis();
+  const int32_t  rem = (int32_t)(mr_deadline - now);
+  if (rem <= 0) {
+    mr_time_refresh(0);
+    mr_fail(true);
+    return;
+  }
+  mr_time_refresh((uint32_t)rem);
+
+  float n;
+  if (!mr_read_lean(&n)) return;
+
+  if (!mr_armed) {
+    const uint32_t age = now - mr_ask_t0;
+    if (age >= MR_SETTLE_MS && fabsf(n) < MR_REARM_F) {
+      mr_armed = true;
+      mr_note_set(0);
+    } else if (age >= MR_NOTE_MS && fabsf(n) >= MR_REARM_F) {
+      mr_note_set(1);                        // still leaning from the last answer
+    }
+    return;
+  }
+
+  if      (n >=  1.0f) mr_answer(true);
+  else if (n <= -1.0f) mr_answer(false);
+}
+
+// ── Touch: swipe answers, tap pauses, hold exits ─────────────────────────────
+// Same three LVGL indev quirks as ToneQuest's SWIPE INPUT notes: the zone
+// clears GESTURE_BUBBLE so the gesture stops here, and CLICKED / LONG_PRESSED
+// that a swipe still produces are recognised by gesture_dir and ignored.
+static void mr_gesture_cb(lv_event_t * /*e*/)
+{
+  switch (lv_indev_get_gesture_dir(lv_indev_active())) {
+    case LV_DIR_RIGHT: mr_answer(true);  break;
+    case LV_DIR_LEFT:  mr_answer(false); break;
+    default: break;
+  }
+}
+
+static void mr_tap_cb(lv_event_t *e)
+{
+  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  if (lv_indev_get_gesture_dir(lv_indev_active()) != LV_DIR_NONE) return;  // a swipe
+  mr_pause_game();
+}
+
+static void mr_longpress_cb(lv_event_t *e)
+{
+  if (lv_event_get_code(e) != LV_EVENT_LONG_PRESSED) return;
+  if (lv_indev_get_gesture_dir(lv_indev_active()) != LV_DIR_NONE) return;  // a swipe
+  apps_longpress_cb(e);              // app_subphase > 0 → back to the apps carousel
+}
+
+static lv_obj_t *mr_label(const lv_font_t *font, lv_color_t col)
+{
+  lv_obj_t *l = lv_label_create(apps_cont);
+  lv_obj_set_style_text_font(l, font, 0);
+  lv_obj_set_style_text_color(l, col, 0);
+  return l;
+}
+
+// ── Start / restart ──────────────────────────────────────────────────────────
+static void mr_game_start()
+{
+  // Amp warm for the whole game (AMOLED): the answer beep is only 70 ms and the
+  // countdown tick 35 ms, so a cold amp's 40 ms warm-up ate most of them —
+  // answers a few seconds apart, the usual pace, often sounded like nothing.
+  BOARD_SPEAKER_HOLD(true);
+  mr_stop_timers();
+  // "tap: play again" usually lands while the game-over tune is still playing
+  tune_stop();
+  mr_flush_high();
+
+  mr_score       = 0;
+  mr_beat_high   = false;
+  mr_paused      = false;
+  mr_resume_next = false;
+  mr_phase       = MR_P_ASK;
+  mr_last_a = mr_last_b = mr_last_op = -1;
+  mr_truth_run   = 0;
+  mr_note_state  = -1;
+  mr_pop         = nullptr;
+  mr_pause_pop   = nullptr;
+
+  lv_obj_clean(apps_cont);
+  app_subphase = 1;
+
+  // Tap zone first, at the bottom of the z-order. Nothing above it is
+  // clickable, so every press lands here.
+  lv_obj_t *zone = lv_obj_create(apps_cont);
+  lv_obj_set_size(zone, 320, 172);
+  lv_obj_set_pos(zone, 0, 0);
+  lv_obj_set_style_bg_opa(zone, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(zone, 0, 0);
+  lv_obj_set_style_pad_all(zone, 0, 0);
+  lv_obj_set_style_radius(zone, 0, 0);
+  lv_obj_set_scrollable(zone, false);
+  lv_obj_set_gesture_bubble(zone, false);
+  lv_obj_add_event_cb(zone, mr_tap_cb,       LV_EVENT_CLICKED,      nullptr);
+  lv_obj_add_event_cb(zone, mr_longpress_cb, LV_EVENT_LONG_PRESSED, nullptr);
+  lv_obj_add_event_cb(zone, mr_gesture_cb,   LV_EVENT_GESTURE,      nullptr);
+
+  // Status bar (top): Score left, countdown centre, Best right
+  mr_score_lbl = mr_label(&dejavu_mono_14, lv_color_make(180, 180, 100));
+  lv_obj_set_style_text_align(mr_score_lbl, LV_TEXT_ALIGN_LEFT, 0);
+  lv_obj_set_pos(mr_score_lbl, 4, MR_STATUS_Y);
+  lv_obj_set_size(mr_score_lbl, 120, 16);
+
+  mr_hi_lbl = mr_label(&dejavu_mono_14, lv_color_make(180, 180, 100));
+  lv_obj_set_style_text_align(mr_hi_lbl, LV_TEXT_ALIGN_RIGHT, 0);
+  lv_obj_set_pos(mr_hi_lbl, 196, MR_STATUS_Y);
+  lv_obj_set_size(mr_hi_lbl, 120, 16);
+
+  mr_time_lbl = mr_label(&lv_font_montserrat_16, lv_color_make(210, 210, 230));
+  lv_obj_set_style_text_align(mr_time_lbl, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_set_pos(mr_time_lbl, 124, MR_STATUS_Y - 1);
+  lv_obj_set_size(mr_time_lbl, 72, 18);
+
+  // Time bar: a dim track with the fill drawn over it
+  lv_obj_t *track = lv_obj_create(apps_cont);
+  lv_obj_set_size(track, MR_BAR_W, MR_BAR_H);
+  lv_obj_set_pos(track, MR_BAR_X, MR_BAR_Y);
+  lv_obj_set_style_bg_color(track, lv_color_make(25, 30, 55), 0);
+  lv_obj_set_style_bg_opa(track, LV_OPA_COVER, 0);
+  lv_obj_set_style_border_width(track, 0, 0);
+  lv_obj_set_style_pad_all(track, 0, 0);
+  lv_obj_set_style_radius(track, 2, 0);
+  lv_obj_set_scrollable(track, false);
+  lv_obj_set_clickable(track, false);
+
+  mr_bar = lv_obj_create(apps_cont);
+  lv_obj_set_size(mr_bar, MR_BAR_W, MR_BAR_H);
+  lv_obj_set_pos(mr_bar, MR_BAR_X, MR_BAR_Y);
+  lv_obj_set_style_bg_opa(mr_bar, LV_OPA_COVER, 0);
+  lv_obj_set_style_border_width(mr_bar, 0, 0);
+  lv_obj_set_style_pad_all(mr_bar, 0, 0);
+  lv_obj_set_style_radius(mr_bar, 2, 0);
+  lv_obj_set_scrollable(mr_bar, false);
+  lv_obj_set_clickable(mr_bar, false);
+
+  // The sum, and the reveal line under it (only shown at game over)
+  mr_eq_lbl = mr_label(&lv_font_montserrat_48, lv_color_white());
+  lv_obj_align(mr_eq_lbl, LV_ALIGN_CENTER, 0, -8);
+
+  mr_fix_lbl = mr_label(&lv_font_montserrat_16, lv_color_make(120, 230, 140));
+  lv_obj_align(mr_fix_lbl, LV_ALIGN_CENTER, 0, 34);
+  lv_obj_set_hidden(mr_fix_lbl, true);
+
+  // Bottom row: "< X" (wrong) left, "✓ >" (right) right, input hint centre
+  mr_left_lbl = mr_label(&lv_font_montserrat_16, lv_color_make(150, 60, 60));
+  lv_label_set_text(mr_left_lbl, LV_SYMBOL_LEFT " " LV_SYMBOL_CLOSE);
+  lv_obj_align(mr_left_lbl, LV_ALIGN_BOTTOM_LEFT, 8, -6);
+
+  mr_right_lbl = mr_label(&lv_font_montserrat_16, lv_color_make(60, 150, 80));
+  lv_label_set_text(mr_right_lbl, LV_SYMBOL_OK " " LV_SYMBOL_RIGHT);
+  lv_obj_align(mr_right_lbl, LV_ALIGN_BOTTOM_RIGHT, -8, -6);
+
+  mr_note_lbl = mr_label(&dejavu_mono_14, lv_color_make(90, 95, 130));
+  lv_obj_align(mr_note_lbl, LV_ALIGN_BOTTOM_MID, 0, -6);
+  mr_note_set(0);
+
+  mr_running = true;
+  mr_status_refresh();
+  mr_ask();
+  mr_poll_timer = lv_timer_create(mr_poll_cb, MR_POLL_MS, nullptr);
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+//  END MATH. RIGHT?
+// ══════════════════════════════════════════════════════════════════════════════
+
 // ── App start tap: coin only (rps+dice use their own starters) ────────────────
 static void app_start_tap_cb(lv_event_t *e)
 {
@@ -12968,6 +15025,10 @@ static void app_start_tap_cb(lv_event_t *e)
 // ── Game start screen ─────────────────────────────────────────────────────────
 static void app_screen_start()
 {
+  // Round board: Metronome, ToneQuest and Fighter Jet have round-native
+  // layouts and take the whole panel; every other game is still a 320x172
+  // screen and runs on the legacy stage, scaled up to the panel's width.
+  apps_place(app_is_round_native(apps_idx));
   if (apps_idx >= APPS_COUNT) return;
   app_anim_stop();
 
@@ -12983,8 +15044,8 @@ static void app_screen_start()
     app_screen_dice_start();
     return;
   }
-  if (apps_idx >= 4 && apps_idx <= 6) {
-    gm_select_build();   // Tennis: Easy or Hard. Letters Rain / Snake Letters: Alphabet or Words
+  if ((apps_idx >= 4 && apps_idx <= 6) || apps_idx == APP_IDX_MATH) {
+    gm_select_build();   // Tennis / Math. Right?: Easy or Hard. Letters Rain / Snake Letters: Alphabet or Words
     return;
   }
   if (apps_idx == 7) {
@@ -13025,7 +15086,7 @@ static void app_screen_start()
 // without either input having its own idea of what "enter" means.
 static void apps_enter_selected()
 {
-  if (apps_idx == 10) {
+  if (apps_idx == APP_IDX_SOUND) {
     cfg.menu_sounds = !cfg.menu_sounds;
     save_config();
     if (cfg.menu_sounds) menu_tone_hi();  // confirm it's on
@@ -13091,6 +15152,11 @@ static void joy_click_dispatch()
     // Fighter Jet: the click raises the Healing Force Shield. Fire is a forward
     // push of the stick; pause / resume / restart are taps on the touchscreen.
     case 9: fj_shield_activate(); break;
+    case APP_IDX_MATH:
+      if (mr_pop)          mr_game_start();   // game-over popup: play again
+      else if (mr_paused)  mr_resume_game();
+      else if (mr_running) mr_pause_game();
+      break;
     default: break;
   }
 }
@@ -13166,6 +15232,7 @@ static void apps_carousel_build()
   metro_clear_ui();  // null UI refs before lv_obj_clean frees them
   lv_obj_clean(apps_cont);
   app_subphase = 0;
+  apps_place(true);   // round: full panel, real screen
 
   static const struct { const char *name; const char *desc; } items[APPS_COUNT] = {
     {"Rock Paper Scissors", "An interactive ASCII Game"},
@@ -13178,7 +15245,8 @@ static void apps_carousel_build()
     {nullptr,               nullptr},  // item 7 = Bingo!          (rendered inline)
     {nullptr,               nullptr},  // item 8 = ToneQuest       (rendered inline)
     {nullptr,               nullptr},  // item 9 = Fighter Jet     (rendered inline)
-    {nullptr,               nullptr},  // item 10 = Sounds toggle  (rendered inline)
+    {nullptr,               nullptr},  // item 10 = Math. Right?   (rendered inline)
+    {nullptr,               nullptr},  // item 11 = Sounds toggle  (rendered inline)
   };
 
   // Left arrow + zone
@@ -13186,9 +15254,9 @@ static void apps_carousel_build()
   lv_label_set_text(larr, LV_SYMBOL_LEFT);
   lv_obj_set_style_text_font(larr, &lv_font_montserrat_48, 0);
   lv_obj_set_style_text_color(larr, lv_color_make(80, 100, 180), 0);
-  lv_obj_align(larr, LV_ALIGN_LEFT_MID, 6, 0);
+  lv_obj_align(larr, LV_ALIGN_LEFT_MID, RX(6), 0);
   { lv_obj_t *z = lv_obj_create(apps_cont);
-    lv_obj_set_size(z,60,172); lv_obj_set_pos(z,0,0);
+    lv_obj_set_size(z,RS(60),RS(172)); lv_obj_set_pos(z,RX(0),RY(0));
     lv_obj_set_style_bg_opa(z,LV_OPA_TRANSP,0); lv_obj_set_style_border_width(z,0,0);
     lv_obj_set_style_pad_all(z,0,0); lv_obj_set_style_radius(z,0,0);
     lv_obj_set_scrollable(z, false);
@@ -13200,72 +15268,99 @@ static void apps_carousel_build()
   lv_label_set_text(rarr, LV_SYMBOL_RIGHT);
   lv_obj_set_style_text_font(rarr, &lv_font_montserrat_48, 0);
   lv_obj_set_style_text_color(rarr, lv_color_make(80, 100, 180), 0);
-  lv_obj_align(rarr, LV_ALIGN_RIGHT_MID, -6, 0);
+  lv_obj_align(rarr, LV_ALIGN_RIGHT_MID, RXR(-6), 0);
   { lv_obj_t *z = lv_obj_create(apps_cont);
-    lv_obj_set_size(z,60,172); lv_obj_set_pos(z,260,0);
+    lv_obj_set_size(z,RS(60),RS(172)); lv_obj_set_pos(z,RX(260),RY(0));
     lv_obj_set_style_bg_opa(z,LV_OPA_TRANSP,0); lv_obj_set_style_border_width(z,0,0);
     lv_obj_set_style_pad_all(z,0,0); lv_obj_set_style_radius(z,0,0);
     lv_obj_set_scrollable(z, false);
     lv_obj_add_event_cb(z,apps_right_cb,LV_EVENT_PRESSED,nullptr);
     lv_obj_add_event_cb(z,apps_longpress_cb,LV_EVENT_LONG_PRESSED,nullptr); }
 
-  if (apps_idx == 10) {
+  if (apps_idx == APP_IDX_SOUND) {
     // ── Sounds toggle (inline, mirrors WiFi toggle in settings) ──────────
     lv_obj_t *sicon = lv_label_create(apps_cont);
     lv_label_set_text(sicon, cfg.menu_sounds ? LV_SYMBOL_VOLUME_MAX : LV_SYMBOL_MUTE);
     lv_obj_set_style_text_font(sicon, &lv_font_montserrat_48, 0);
     lv_obj_set_style_text_color(sicon,
       cfg.menu_sounds ? lv_color_make(80,200,120) : lv_color_make(180,60,60), 0);
-    lv_obj_align(sicon, LV_ALIGN_CENTER, 0, -18);
+    lv_obj_align(sicon, LV_ALIGN_CENTER, 0, RS(-18));
     lv_obj_t *sdesc = lv_label_create(apps_cont);
     lv_label_set_text(sdesc, cfg.menu_sounds ? "Sounds: ON" : "Sounds: OFF");
-    lv_obj_set_style_text_font(sdesc, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(sdesc, RF_14, 0);
     lv_obj_set_style_text_color(sdesc,
       cfg.menu_sounds ? lv_color_make(80,200,120) : lv_color_make(180,60,60), 0);
-    lv_obj_align(sdesc, LV_ALIGN_CENTER, 0, 28);
+    lv_obj_align(sdesc, LV_ALIGN_CENTER, 0, RS(28));
     // se_flash(sicon); se_flash(sdesc);
+  } else if (apps_idx == APP_IDX_MATH) {
+    // ── Math. Right? ──────────────────────────────────────────────────────
+    lv_obj_t *name_lbl = lv_label_create(apps_cont);
+    lv_label_set_text(name_lbl, "Math. Right?");
+    lv_obj_set_style_text_font(name_lbl, RF_24, 0);
+    lv_obj_set_style_text_color(name_lbl, lv_color_white(), 0);
+    lv_label_set_long_mode(name_lbl, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_width(name_lbl, RS(180));
+    lv_obj_set_style_text_align(name_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(name_lbl, LV_ALIGN_CENTER, 0, RS(-14));
+
+    lv_obj_t *desc_lbl = lv_label_create(apps_cont);
+    lv_label_set_text(desc_lbl, "Right or wrong? Be quick!");
+    lv_obj_set_style_text_font(desc_lbl, RF_14, 0);
+    lv_obj_set_style_text_color(desc_lbl, lv_color_make(100, 180, 100), 0);
+    lv_obj_align(desc_lbl, LV_ALIGN_CENTER, 0, RS(20));
+
+    const int mr_best_any = max(cfg.mr_high_score, cfg.mr_hard_high_score);
+    if (mr_best_any > 0) {
+      lv_obj_t *hs_lbl = lv_label_create(apps_cont);
+      char hs_buf[32];
+      snprintf(hs_buf, sizeof(hs_buf), "Best: %d", mr_best_any);
+      lv_label_set_text(hs_lbl, hs_buf);
+      lv_obj_set_style_text_font(hs_lbl, RF_14, 0);
+      lv_obj_set_style_text_color(hs_lbl, lv_color_make(255, 210, 60), 0);
+      lv_obj_align(hs_lbl, LV_ALIGN_CENTER, 0, RS(44));
+    }
   } else if (apps_idx == 9) {
     // ── Fighter Jet ───────────────────────────────────────────────────────
     lv_obj_t *name_lbl = lv_label_create(apps_cont);
     lv_label_set_text(name_lbl, "Fighter Jet");
-    lv_obj_set_style_text_font(name_lbl, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_font(name_lbl, RF_24, 0);
     lv_obj_set_style_text_color(name_lbl, lv_color_white(), 0);
-    lv_label_set_long_mode(name_lbl, LV_LABEL_LONG_WRAP);
-    lv_obj_set_width(name_lbl, 180);
+    lv_label_set_long_mode(name_lbl, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_width(name_lbl, RS(180));
     lv_obj_set_style_text_align(name_lbl, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(name_lbl, LV_ALIGN_CENTER, 0, -14);
+    lv_obj_align(name_lbl, LV_ALIGN_CENTER, 0, RS(-14));
 
     lv_obj_t *desc_lbl = lv_label_create(apps_cont);
     lv_label_set_text(desc_lbl, "Shoot down the enemies!");
-    lv_obj_set_style_text_font(desc_lbl, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(desc_lbl, RF_14, 0);
     lv_obj_set_style_text_color(desc_lbl, lv_color_make(100, 180, 100), 0);
-    lv_obj_align(desc_lbl, LV_ALIGN_CENTER, 0, 20);
+    lv_obj_align(desc_lbl, LV_ALIGN_CENTER, 0, RS(20));
 
     if (cfg.fj_high_score > 0) {
       lv_obj_t *hs_lbl = lv_label_create(apps_cont);
       char hs_buf[32];
       snprintf(hs_buf, sizeof(hs_buf), "Best: %d rounds", cfg.fj_high_score);
       lv_label_set_text(hs_lbl, hs_buf);
-      lv_obj_set_style_text_font(hs_lbl, &lv_font_montserrat_14, 0);
+      lv_obj_set_style_text_font(hs_lbl, RF_14, 0);
       lv_obj_set_style_text_color(hs_lbl, lv_color_make(255, 210, 60), 0);
-      lv_obj_align(hs_lbl, LV_ALIGN_CENTER, 0, 44);
+      lv_obj_align(hs_lbl, LV_ALIGN_CENTER, 0, RS(44));
     }
   } else if (apps_idx == 8) {
     // ── ToneQuest ─────────────────────────────────────────────────────────
     lv_obj_t *name_lbl = lv_label_create(apps_cont);
     lv_label_set_text(name_lbl, "ToneQuest");
-    lv_obj_set_style_text_font(name_lbl, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_font(name_lbl, RF_24, 0);
     lv_obj_set_style_text_color(name_lbl, lv_color_white(), 0);
-    lv_label_set_long_mode(name_lbl, LV_LABEL_LONG_WRAP);
-    lv_obj_set_width(name_lbl, 180);
+    lv_label_set_long_mode(name_lbl, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_width(name_lbl, RS(180));
     lv_obj_set_style_text_align(name_lbl, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(name_lbl, LV_ALIGN_CENTER, 0, -14);
+    lv_obj_align(name_lbl, LV_ALIGN_CENTER, 0, RS(-14));
 
     lv_obj_t *desc_lbl = lv_label_create(apps_cont);
     lv_label_set_text(desc_lbl, "Repeat the tones!");
-    lv_obj_set_style_text_font(desc_lbl, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(desc_lbl, RF_14, 0);
     lv_obj_set_style_text_color(desc_lbl, lv_color_make(100, 180, 100), 0);
-    lv_obj_align(desc_lbl, LV_ALIGN_CENTER, 0, 20);
+    lv_obj_align(desc_lbl, LV_ALIGN_CENTER, 0, RS(20));
     // se_flash(name_lbl); se_flash(desc_lbl);
 
     if (cfg.tq_high_score > 0) {
@@ -13273,44 +15368,44 @@ static void apps_carousel_build()
       char hs_buf[32];
       snprintf(hs_buf, sizeof(hs_buf), "Best: level %d", cfg.tq_high_score);
       lv_label_set_text(hs_lbl, hs_buf);
-      lv_obj_set_style_text_font(hs_lbl, &lv_font_montserrat_14, 0);
+      lv_obj_set_style_text_font(hs_lbl, RF_14, 0);
       lv_obj_set_style_text_color(hs_lbl, lv_color_make(255, 210, 60), 0);
-      lv_obj_align(hs_lbl, LV_ALIGN_CENTER, 0, 44);
+      lv_obj_align(hs_lbl, LV_ALIGN_CENTER, 0, RS(44));
       // se_flash(hs_lbl);
     }
   } else if (apps_idx == 7) {
     // ── Bingo! ────────────────────────────────────────────────────────────
     lv_obj_t *name_lbl = lv_label_create(apps_cont);
     lv_label_set_text(name_lbl, "Bingo!");
-    lv_obj_set_style_text_font(name_lbl, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_font(name_lbl, RF_24, 0);
     lv_obj_set_style_text_color(name_lbl, lv_color_white(), 0);
-    lv_label_set_long_mode(name_lbl, LV_LABEL_LONG_WRAP);
-    lv_obj_set_width(name_lbl, 180);
+    lv_label_set_long_mode(name_lbl, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_width(name_lbl, RS(180));
     lv_obj_set_style_text_align(name_lbl, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(name_lbl, LV_ALIGN_CENTER, 0, -14);
+    lv_obj_align(name_lbl, LV_ALIGN_CENTER, 0, RS(-14));
 
     lv_obj_t *desc_lbl = lv_label_create(apps_cont);
     lv_label_set_text(desc_lbl, "Call the numbers!");
-    lv_obj_set_style_text_font(desc_lbl, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(desc_lbl, RF_14, 0);
     lv_obj_set_style_text_color(desc_lbl, lv_color_make(100, 180, 100), 0);
-    lv_obj_align(desc_lbl, LV_ALIGN_CENTER, 0, 20);
+    lv_obj_align(desc_lbl, LV_ALIGN_CENTER, 0, RS(20));
     // se_flash(name_lbl); se_flash(desc_lbl);
   } else if (apps_idx == 6) {
     // ── Snake Letters ─────────────────────────────────────────────────────
     lv_obj_t *name_lbl = lv_label_create(apps_cont);
     lv_label_set_text(name_lbl, "Snake Letters");
-    lv_obj_set_style_text_font(name_lbl, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_font(name_lbl, RF_24, 0);
     lv_obj_set_style_text_color(name_lbl, lv_color_white(), 0);
-    lv_label_set_long_mode(name_lbl, LV_LABEL_LONG_WRAP);
-    lv_obj_set_width(name_lbl, 180);
+    lv_label_set_long_mode(name_lbl, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_width(name_lbl, RS(180));
     lv_obj_set_style_text_align(name_lbl, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(name_lbl, LV_ALIGN_CENTER, 0, -14);
+    lv_obj_align(name_lbl, LV_ALIGN_CENTER, 0, RS(-14));
 
     lv_obj_t *desc_lbl = lv_label_create(apps_cont);
     lv_label_set_text(desc_lbl, "Eat the alphabet!");
-    lv_obj_set_style_text_font(desc_lbl, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(desc_lbl, RF_14, 0);
     lv_obj_set_style_text_color(desc_lbl, lv_color_make(100, 180, 100), 0);
-    lv_obj_align(desc_lbl, LV_ALIGN_CENTER, 0, 20);
+    lv_obj_align(desc_lbl, LV_ALIGN_CENTER, 0, RS(20));
     // se_flash(name_lbl); se_flash(desc_lbl);
 
     if (cfg.sn_high_score > 0) {
@@ -13318,27 +15413,27 @@ static void apps_carousel_build()
       char hs_buf[32];
       snprintf(hs_buf, sizeof(hs_buf), "Best: %d", cfg.sn_high_score);
       lv_label_set_text(hs_lbl, hs_buf);
-      lv_obj_set_style_text_font(hs_lbl, &lv_font_montserrat_14, 0);
+      lv_obj_set_style_text_font(hs_lbl, RF_14, 0);
       lv_obj_set_style_text_color(hs_lbl, lv_color_make(255, 210, 60), 0);
-      lv_obj_align(hs_lbl, LV_ALIGN_CENTER, 0, 44);
+      lv_obj_align(hs_lbl, LV_ALIGN_CENTER, 0, RS(44));
       // se_flash(hs_lbl);
     }
   } else if (apps_idx == 5) {
     // ── Letters Rain ──────────────────────────────────────────────────────
     lv_obj_t *name_lbl = lv_label_create(apps_cont);
     lv_label_set_text(name_lbl, "Letters Rain");
-    lv_obj_set_style_text_font(name_lbl, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_font(name_lbl, RF_24, 0);
     lv_obj_set_style_text_color(name_lbl, lv_color_white(), 0);
-    lv_label_set_long_mode(name_lbl, LV_LABEL_LONG_WRAP);
-    lv_obj_set_width(name_lbl, 180);
+    lv_label_set_long_mode(name_lbl, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_width(name_lbl, RS(180));
     lv_obj_set_style_text_align(name_lbl, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(name_lbl, LV_ALIGN_CENTER, 0, -14);
+    lv_obj_align(name_lbl, LV_ALIGN_CENTER, 0, RS(-14));
 
     lv_obj_t *desc_lbl = lv_label_create(apps_cont);
     lv_label_set_text(desc_lbl, "Dodge wrong letters!");
-    lv_obj_set_style_text_font(desc_lbl, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(desc_lbl, RF_14, 0);
     lv_obj_set_style_text_color(desc_lbl, lv_color_make(100, 180, 100), 0);
-    lv_obj_align(desc_lbl, LV_ALIGN_CENTER, 0, 20);
+    lv_obj_align(desc_lbl, LV_ALIGN_CENTER, 0, RS(20));
     // se_flash(name_lbl); se_flash(desc_lbl);
 
     if (cfg.lr_last_score > 0) {
@@ -13346,27 +15441,27 @@ static void apps_carousel_build()
       char ls_buf[32];
       snprintf(ls_buf, sizeof(ls_buf), "Last: %d letters", cfg.lr_last_score);
       lv_label_set_text(ls_lbl, ls_buf);
-      lv_obj_set_style_text_font(ls_lbl, &lv_font_montserrat_14, 0);
+      lv_obj_set_style_text_font(ls_lbl, RF_14, 0);
       lv_obj_set_style_text_color(ls_lbl, lv_color_make(255, 210, 60), 0);
-      lv_obj_align(ls_lbl, LV_ALIGN_CENTER, 0, 44);
+      lv_obj_align(ls_lbl, LV_ALIGN_CENTER, 0, RS(44));
       // se_flash(ls_lbl);
     }
   } else if (apps_idx == 4) {
     // ── Tennis Letters ────────────────────────────────────────────────────
     lv_obj_t *name_lbl = lv_label_create(apps_cont);
     lv_label_set_text(name_lbl, "Tennis Letters");
-    lv_obj_set_style_text_font(name_lbl, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_font(name_lbl, RF_24, 0);
     lv_obj_set_style_text_color(name_lbl, lv_color_white(), 0);
-    lv_label_set_long_mode(name_lbl, LV_LABEL_LONG_WRAP);
-    lv_obj_set_width(name_lbl, 180);
+    lv_label_set_long_mode(name_lbl, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_width(name_lbl, RS(180));
     lv_obj_set_style_text_align(name_lbl, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(name_lbl, LV_ALIGN_CENTER, 0, -14);
+    lv_obj_align(name_lbl, LV_ALIGN_CENTER, 0, RS(-14));
 
     lv_obj_t *desc_lbl = lv_label_create(apps_cont);
     lv_label_set_text(desc_lbl, "Catch the alphabet!");
-    lv_obj_set_style_text_font(desc_lbl, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(desc_lbl, RF_14, 0);
     lv_obj_set_style_text_color(desc_lbl, lv_color_make(100, 180, 100), 0);
-    lv_obj_align(desc_lbl, LV_ALIGN_CENTER, 0, 20);
+    lv_obj_align(desc_lbl, LV_ALIGN_CENTER, 0, RS(20));
     // se_flash(name_lbl); se_flash(desc_lbl);
 
     const int tl_best_any = max(cfg.tennis_high_score, cfg.tennis_hard_high_score);
@@ -13375,33 +15470,33 @@ static void apps_carousel_build()
       char hs_buf[32];
       snprintf(hs_buf, sizeof(hs_buf), "Best: %d letters", tl_best_any);
       lv_label_set_text(hs_lbl, hs_buf);
-      lv_obj_set_style_text_font(hs_lbl, &lv_font_montserrat_14, 0);
+      lv_obj_set_style_text_font(hs_lbl, RF_14, 0);
       lv_obj_set_style_text_color(hs_lbl, lv_color_make(255, 210, 60), 0);
-      lv_obj_align(hs_lbl, LV_ALIGN_CENTER, 0, 44);
+      lv_obj_align(hs_lbl, LV_ALIGN_CENTER, 0, RS(44));
       // se_flash(hs_lbl);
     }
   } else {
     // ── Named game items (0=RPS, 1=Dice, 2=Coin, 3=Metronome) ────────────
     lv_obj_t *name_lbl = lv_label_create(apps_cont);
     lv_label_set_text(name_lbl, items[apps_idx].name);
-    lv_obj_set_style_text_font(name_lbl, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_font(name_lbl, RF_24, 0);
     lv_obj_set_style_text_color(name_lbl, lv_color_white(), 0);
-    lv_label_set_long_mode(name_lbl, LV_LABEL_LONG_WRAP);
-    lv_obj_set_width(name_lbl, 180);
+    lv_label_set_long_mode(name_lbl, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_width(name_lbl, RS(180));
     lv_obj_set_style_text_align(name_lbl, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(name_lbl, LV_ALIGN_CENTER, 0, -14);
+    lv_obj_align(name_lbl, LV_ALIGN_CENTER, 0, RS(-14));
 
     lv_obj_t *desc_lbl = lv_label_create(apps_cont);
     lv_label_set_text(desc_lbl, items[apps_idx].desc);
-    lv_obj_set_style_text_font(desc_lbl, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(desc_lbl, RF_14, 0);
     lv_obj_set_style_text_color(desc_lbl, lv_color_make(100, 180, 100), 0);
-    lv_obj_align(desc_lbl, LV_ALIGN_CENTER, 0, 20);
+    lv_obj_align(desc_lbl, LV_ALIGN_CENTER, 0, RS(20));
     // se_flash(name_lbl); se_flash(desc_lbl);
   }
 
   // Centre tap zone — CLICKED enters, LONG_PRESSED exits
   { lv_obj_t *z = lv_obj_create(apps_cont);
-    lv_obj_set_size(z,200,172); lv_obj_set_pos(z,60,0);
+    lv_obj_set_size(z,RS(200),RS(172)); lv_obj_set_pos(z,RX(60),RY(0));
     lv_obj_set_style_bg_opa(z,LV_OPA_TRANSP,0); lv_obj_set_style_border_width(z,0,0);
     lv_obj_set_style_pad_all(z,0,0); lv_obj_set_style_radius(z,0,0);
     lv_obj_set_scrollable(z, false);
@@ -13410,12 +15505,12 @@ static void apps_carousel_build()
 
   // Hint above dots
   lv_obj_t *hint = lv_label_create(apps_cont);
-  lv_label_set_text(hint, apps_idx == 10 ? "tap to toggle  .  hold to exit"
+  lv_label_set_text(hint, apps_idx == APP_IDX_SOUND ? "tap to toggle  .  hold to exit"
                                         : "tap to play  .  hold to exit");
-  lv_obj_set_style_text_font(hint, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_text_font(hint, RF_HINT, 0);
   lv_obj_set_style_text_color(hint, lv_color_make(70, 70, 95), 0);
   lv_obj_set_style_text_opa(hint, LV_OPA_60, 0);
-  lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -18);
+  lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, RYB(-18));
 
   // Position dots — one per app that is actually reachable on this hardware.
   // apps_step() skips anything app_is_available() rejects, so drawing a dot per
@@ -13424,14 +15519,14 @@ static void apps_carousel_build()
   // 14 px pitch, so the row stays centred whichever entries are reachable.
   int dot_n = 0;
   for (int i = 0; i < APPS_COUNT; i++) if (app_is_available(i)) dot_n++;
-  int dot_x0 = ((int)screenWidth - dot_n * 14) / 2;
+  int dot_x0 = (DISP_H_RES - dot_n * RS(14)) / 2;   // = (screenWidth - n*14)/2 on the LCDs
   for (int i = 0, slot = 0; i < APPS_COUNT; i++) {
     if (!app_is_available(i)) continue;
     lv_obj_t *dot = lv_label_create(apps_cont);
-    lv_obj_set_style_text_font(dot, &dejavu_mono_14, 0);
+    lv_obj_set_style_text_font(dot, RF_MONO14, 0);
     lv_label_set_text(dot, i==apps_idx ? "\xe2\x97\x8f" : "\xe2\x97\x8b");
     lv_obj_set_style_text_color(dot, i==apps_idx ? lv_color_white() : lv_color_make(80,80,100), 0);
-    lv_obj_set_pos(dot, dot_x0 + slot * 14, 156);
+    lv_obj_set_pos(dot, dot_x0 + slot * RS(14), RY(156));
     slot++;
   }
 }
@@ -13441,10 +15536,12 @@ static void show_apps()
 {
   if (apps_cont) return;
   apps_idx = 0; app_subphase = 0;
-  apps_cont = lv_obj_create(lv_scr_act());
+  apps_cont = lv_obj_create(ui_parent());
   lv_obj_set_size(apps_cont, 320, 172);
   lv_obj_align(apps_cont, LV_ALIGN_CENTER, 0, 0);
-  lv_obj_set_style_bg_color(apps_cont, lv_color_make(5, 8, 22), 0);
+  // AMOLED: true black, so neither the round carousel nor a game's 320x172
+  // frame lights up any pixels it does not draw on.
+  lv_obj_set_style_bg_color(apps_cont, RUI(lv_color_make(5, 8, 22), lv_color_black()), 0);
   lv_obj_set_style_bg_opa(apps_cont, LV_OPA_COVER, 0);
   lv_obj_set_style_border_width(apps_cont, 0, 0);
   lv_obj_set_style_pad_all(apps_cont, 0, 0);
@@ -13457,9 +15554,27 @@ static void show_apps()
 }
 
 // Zone callbacks
+// Home-clock quarters: a tap on the LCD boards, a hold on the pocket-safe
+// AMOLED (see home_screen_init()).
+#if BOARD_POCKET_TOUCH
+  #define HOME_ZONE_EVENT LV_EVENT_LONG_PRESSED
+  static inline void home_zone_hold_done() { lv_indev_wait_release(lv_indev_active()); }
+#else
+  #define HOME_ZONE_EVENT LV_EVENT_CLICKED
+  static inline void home_zone_hold_done() {}
+#endif
+
+static void home_open_smile();
 static void zone_ul_cb(lv_event_t *e)
 {
-  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  if (lv_event_get_code(e) != HOME_ZONE_EVENT) return;
+  home_zone_hold_done();
+  home_open_smile();
+}
+
+// The smile GIF with tilt emotions, the apps long-press and (S3) the jiggler
+static void home_open_smile()
+{
   show_gif_fullscreen(GIF_SMILE_PATH);
   // Start emotion-tilt mode: tilt the device to change the GIF
   if (overlay_cont && imuReady) {
@@ -13596,7 +15711,9 @@ static void se_usb_next(lv_event_t*e)
 static lv_obj_t *usb_zone(lv_obj_t *p,int x,int y,int w,int h,lv_event_cb_t cb)
 {
   lv_obj_t *z=lv_obj_create(p);
-  lv_obj_set_size(z,w,h); lv_obj_set_pos(z,x,y);
+  // Coordinates are the 320x172 design space; RX/RY/RS map them onto the
+  // round panel (identity on the LCD boards).
+  lv_obj_set_size(z,RS(w),RS(h)); lv_obj_set_pos(z,RX(x),RY(y));
   lv_obj_set_style_bg_opa(z,LV_OPA_TRANSP,0);
   lv_obj_set_style_border_width(z,0,0); lv_obj_set_style_pad_all(z,0,0);
   lv_obj_set_style_radius(z,0,0); lv_obj_set_style_shadow_width(z,0,0);
@@ -13608,14 +15725,14 @@ static lv_obj_t *usb_zone(lv_obj_t *p,int x,int y,int w,int h,lv_event_cb_t cb)
 
 static void open_usb_editor()
 {
-  if (usb_editor_cont) { lv_obj_del(usb_editor_cont); usb_editor_cont=nullptr; }
+  if (usb_editor_cont) { lv_obj_delete(usb_editor_cont); usb_editor_cont=nullptr; }
   se_usb_lbl = se_usb_desc = nullptr;
   for (int i=0;i<3;i++) se_usb_dot[i]=nullptr;
   usb_editor_sel = cfg.usb_persona;
 
   usb_editor_cont=lv_obj_create(usb_modal_cont);
-  lv_obj_set_size(usb_editor_cont,320,172); lv_obj_set_pos(usb_editor_cont,0,0);
-  lv_obj_set_style_bg_color(usb_editor_cont,lv_color_make(8,12,28),0);
+  lv_obj_set_size(usb_editor_cont, RUI(320, DISP_H_RES), RUI(172, DISP_V_RES)); lv_obj_set_pos(usb_editor_cont,0,0);
+  lv_obj_set_style_bg_color(usb_editor_cont,RUI(lv_color_make(8,12,28), lv_color_black()),0);
   lv_obj_set_style_bg_opa(usb_editor_cont,LV_OPA_COVER,0);
   lv_obj_set_style_border_width(usb_editor_cont,0,0);
   lv_obj_set_style_pad_all(usb_editor_cont,0,0);
@@ -13625,36 +15742,36 @@ static void open_usb_editor()
 
   lv_obj_t*title=lv_label_create(usb_editor_cont);
   lv_label_set_text(title,LV_SYMBOL_USB "  USB mode");
-  lv_obj_set_style_text_font(title,&lv_font_montserrat_14,0);
+  lv_obj_set_style_text_font(title,RF_14,0);
   lv_obj_set_style_text_color(title,lv_color_make(180,180,220),0);
-  lv_obj_align(title,LV_ALIGN_TOP_MID,0,8);
+  lv_obj_align(title,LV_ALIGN_TOP_MID,0,RY(8));
 
   lv_obj_t*larr=lv_label_create(usb_editor_cont);
   lv_label_set_text(larr,LV_SYMBOL_LEFT);
   lv_obj_set_style_text_font(larr,&lv_font_montserrat_48,0);
   lv_obj_set_style_text_color(larr,lv_color_make(80,100,180),0);
-  lv_obj_align(larr,LV_ALIGN_LEFT_MID,6,0);
+  lv_obj_align(larr,LV_ALIGN_LEFT_MID,RX(6),0);
 
   lv_obj_t*rarr=lv_label_create(usb_editor_cont);
   lv_label_set_text(rarr,LV_SYMBOL_RIGHT);
   lv_obj_set_style_text_font(rarr,&lv_font_montserrat_48,0);
   lv_obj_set_style_text_color(rarr,lv_color_make(80,100,180),0);
-  lv_obj_align(rarr,LV_ALIGN_RIGHT_MID,-6,0);
+  lv_obj_align(rarr,LV_ALIGN_RIGHT_MID,RXR(-6),0);
 
   // 16pt, not the 48pt the WiFi editor uses — "HID+CDC" clips at 48pt.
   se_usb_lbl=lv_label_create(usb_editor_cont);
-  lv_obj_set_style_text_font(se_usb_lbl,&lv_font_montserrat_16,0);
-  lv_obj_align(se_usb_lbl,LV_ALIGN_CENTER,0,-16);
+  lv_obj_set_style_text_font(se_usb_lbl,RF_24,0);
+  lv_obj_align(se_usb_lbl,LV_ALIGN_CENTER,0,RS(-16));
 
   se_usb_desc=lv_label_create(usb_editor_cont);
-  lv_obj_set_style_text_font(se_usb_desc,&lv_font_montserrat_14,0);
+  lv_obj_set_style_text_font(se_usb_desc,RF_HINT,0);
   lv_obj_set_style_text_color(se_usb_desc,lv_color_make(160,160,180),0);
-  lv_obj_align(se_usb_desc,LV_ALIGN_CENTER,0,22);
+  lv_obj_align(se_usb_desc,LV_ALIGN_CENTER,0,RS(22));
 
   for (int i=0;i<3;i++) {
     se_usb_dot[i]=lv_label_create(usb_editor_cont);
-    lv_obj_set_style_text_font(se_usb_dot[i],&dejavu_mono_14,0);
-    lv_obj_set_pos(se_usb_dot[i],144+i*14,128);
+    lv_obj_set_style_text_font(se_usb_dot[i],RF_MONO14,0);
+    lv_obj_set_pos(se_usb_dot[i],RX(144+i*14),RY(128));
   }
 
   const int WZ_TOP=30, WZ_BOT=150;
@@ -13664,9 +15781,10 @@ static void open_usb_editor()
 
   lv_obj_t*hint=lv_label_create(usb_editor_cont);
   lv_label_set_text(hint,"hold to save & exit");
+  lv_obj_set_style_text_font(hint,RF_HINT,0);
   lv_obj_set_style_text_color(hint,lv_color_make(100,100,120),0);
   lv_obj_set_style_text_opa(hint,LV_OPA_60,0);
-  lv_obj_align(hint,LV_ALIGN_BOTTOM_MID,0,-4);
+  lv_obj_align(hint,LV_ALIGN_BOTTOM_MID,0,RYB(-4));
   usb_editor_refresh();
 }
 
@@ -13713,9 +15831,9 @@ static void usb_carousel_right_cb(lv_event_t*e)
 
 static void usb_carousel_build()
 {
-  if (usb_editor_cont) { lv_obj_del(usb_editor_cont); usb_editor_cont=nullptr; }
+  if (usb_editor_cont) { lv_obj_delete(usb_editor_cont); usb_editor_cont=nullptr; }
   macro_countdown_cancel();   // child of macro_list_cont — must go first
-  if (macro_list_cont) { lv_obj_del(macro_list_cont); macro_list_cont=nullptr; }
+  if (macro_list_cont) { lv_obj_delete(macro_list_cont); macro_list_cont=nullptr; }
   se_usb_lbl = se_usb_desc = nullptr;
   for (int i=0;i<3;i++) se_usb_dot[i]=nullptr;
   lv_obj_clean(usb_modal_cont);
@@ -13757,7 +15875,7 @@ static void usb_carousel_build()
   lv_label_set_text(larr,LV_SYMBOL_LEFT);
   lv_obj_set_style_text_font(larr,&lv_font_montserrat_48,0);
   lv_obj_set_style_text_color(larr,lv_color_make(80,100,180),0);
-  lv_obj_align(larr,LV_ALIGN_LEFT_MID,6,0);
+  lv_obj_align(larr,LV_ALIGN_LEFT_MID,RX(6),0);
   usb_zone(usb_modal_cont,0,0,60,172,usb_carousel_left_cb);
 
   // Right arrow + zone
@@ -13765,32 +15883,32 @@ static void usb_carousel_build()
   lv_label_set_text(rarr,LV_SYMBOL_RIGHT);
   lv_obj_set_style_text_font(rarr,&lv_font_montserrat_48,0);
   lv_obj_set_style_text_color(rarr,lv_color_make(80,100,180),0);
-  lv_obj_align(rarr,LV_ALIGN_RIGHT_MID,-6,0);
+  lv_obj_align(rarr,LV_ALIGN_RIGHT_MID,RXR(-6),0);
   usb_zone(usb_modal_cont,260,0,60,172,usb_carousel_right_cb);
 
   lv_obj_t*icon=lv_label_create(usb_modal_cont);
   lv_label_set_text(icon,icon_txt);
   lv_obj_set_style_text_font(icon,&lv_font_montserrat_48,0);
   lv_obj_set_style_text_color(icon,accent,0);
-  lv_obj_align(icon,LV_ALIGN_CENTER,0,-28);
+  lv_obj_align(icon,LV_ALIGN_CENTER,0,RS(-28));
 
   lv_obj_t*name_lbl=lv_label_create(usb_modal_cont);
   lv_label_set_text(name_lbl,item_name);
-  lv_obj_set_style_text_font(name_lbl,&lv_font_montserrat_16,0);
+  lv_obj_set_style_text_font(name_lbl,RF_24,0);
   lv_obj_set_style_text_color(name_lbl,lv_color_white(),0);
-  lv_obj_align(name_lbl,LV_ALIGN_CENTER,0,18);
+  lv_obj_align(name_lbl,LV_ALIGN_CENTER,0,RS(18));
 
   lv_obj_t*desc_lbl=lv_label_create(usb_modal_cont);
   lv_label_set_text(desc_lbl,desc);
-  lv_obj_set_style_text_font(desc_lbl,&lv_font_montserrat_14,0);
+  lv_obj_set_style_text_font(desc_lbl,RF_14,0);
   lv_obj_set_style_text_color(desc_lbl,accent,0);
-  lv_obj_align(desc_lbl,LV_ALIGN_CENTER,0,40);
+  lv_obj_align(desc_lbl,LV_ALIGN_CENTER,0,RS(40));
 
   // Centre tap zone, inset so it cannot swallow the paging arrows — same split
   // the main carousel uses (60 / 200 / 60).
   {
     lv_obj_t *z = lv_obj_create(usb_modal_cont);
-    lv_obj_set_size(z,200,172); lv_obj_set_pos(z,60,0);
+    lv_obj_set_size(z,RS(200),RS(172)); lv_obj_set_pos(z,RX(60),RY(0));
     lv_obj_set_style_bg_opa(z,LV_OPA_TRANSP,0);
     lv_obj_set_style_border_width(z,0,0); lv_obj_set_style_pad_all(z,0,0);
     lv_obj_set_style_radius(z,0,0); lv_obj_set_style_shadow_width(z,0,0);
@@ -13803,8 +15921,8 @@ static void usb_carousel_build()
   lv_label_set_text(hint,"tap in or hold to exit");
   lv_obj_set_style_text_color(hint,lv_color_make(80,80,100),0);
   lv_obj_set_style_text_opa(hint,LV_OPA_60,0);
-  lv_obj_set_style_text_font(hint,&dejavu_mono_14,0);
-  lv_obj_align(hint,LV_ALIGN_BOTTOM_MID,0,-18);
+  lv_obj_set_style_text_font(hint,RF_MONOHINT,0);
+  lv_obj_align(hint,LV_ALIGN_BOTTOM_MID,0,RYB(-18));
 
   // Position dots, on the same baseline the 4-dot main carousel uses (its row
   // spans 137..179, centre ~162). Centred for however many items this board
@@ -13813,11 +15931,11 @@ static void usb_carousel_build()
   const int dot_x0 = 160 - UCI_COUNT * 7 + 5;
   for (int i=0;i<UCI_COUNT;i++) {
     lv_obj_t*dot=lv_label_create(usb_modal_cont);
-    lv_obj_set_style_text_font(dot,&dejavu_mono_14,0);
+    lv_obj_set_style_text_font(dot,RF_MONO14,0);
     lv_label_set_text(dot, i==usb_carousel_idx ? "\xe2\x97\x8f" : "\xe2\x97\x8b"); // "●" : "○"
     lv_obj_set_style_text_color(dot,
       i==usb_carousel_idx?lv_color_white():lv_color_make(80,80,100),0);
-    lv_obj_set_pos(dot,dot_x0+i*14,156);
+    lv_obj_set_pos(dot,RX(dot_x0+i*14),RY(156));
   }
 }
 
@@ -13897,8 +16015,8 @@ static int         macro_cd_count = MACRO_COUNTDOWN_SEC;
 
 static void macro_countdown_cancel()
 {
-  if (macro_cd_timer) { lv_timer_del(macro_cd_timer); macro_cd_timer=nullptr; }
-  if (macro_cd_popup) { lv_obj_del(macro_cd_popup);   macro_cd_popup=nullptr; }
+  if (macro_cd_timer) { lv_timer_delete(macro_cd_timer); macro_cd_timer=nullptr; }
+  if (macro_cd_popup) { lv_obj_delete(macro_cd_popup);   macro_cd_popup=nullptr; }
   macro_cd_lbl   = nullptr;
   macro_cd_count = MACRO_COUNTDOWN_SEC;
 }
@@ -13930,7 +16048,7 @@ static void macro_show_countdown()
   macro_cd_count = MACRO_COUNTDOWN_SEC;
 
   macro_cd_popup = lv_obj_create(macro_list_cont);
-  lv_obj_set_size(macro_cd_popup, 320, 172);
+  lv_obj_set_size(macro_cd_popup, RUI(320, DISP_H_RES), RUI(172, DISP_V_RES));
   lv_obj_set_pos(macro_cd_popup, 0, 0);
   lv_obj_set_style_bg_color(macro_cd_popup, lv_color_black(), 0);
   lv_obj_set_style_bg_opa(macro_cd_popup, LV_OPA_70, 0);
@@ -13942,8 +16060,8 @@ static void macro_show_countdown()
   lv_obj_add_event_cb(macro_cd_popup, macro_countdown_cancel_cb, LV_EVENT_CLICKED, nullptr);
 
   lv_obj_t *card = lv_obj_create(macro_cd_popup);
-  lv_obj_set_size(card, 240, 90);
-  lv_obj_align(card, LV_ALIGN_CENTER, 0, 0);
+  lv_obj_set_size(card,RS(240),RS(90));
+  lv_obj_align(card, LV_ALIGN_CENTER, 0, RS(0));
   lv_obj_set_style_bg_color(card, lv_color_make(20, 20, 40), 0);
   lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
   lv_obj_set_style_border_color(card, lv_color_make(80, 80, 160), 0);
@@ -13956,28 +16074,28 @@ static void macro_show_countdown()
 
   macro_cd_lbl = lv_label_create(card);
   lv_label_set_text_fmt(macro_cd_lbl, "Typing in %d...", macro_cd_count);
-  lv_obj_set_style_text_font(macro_cd_lbl, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_text_font(macro_cd_lbl, RF_14, 0);
   lv_obj_set_style_text_color(macro_cd_lbl, lv_color_make(220, 220, 255), 0);
-  lv_obj_align(macro_cd_lbl, LV_ALIGN_CENTER, 0, -26);
+  lv_obj_align(macro_cd_lbl, LV_ALIGN_CENTER, 0, RS(-26));
 
   // The device cannot know which window has focus on the host, so say what the
   // countdown is for rather than just counting down.
   lv_obj_t *why = lv_label_create(card);
   lv_label_set_text(why, "click into the target window");
-  lv_obj_set_style_text_font(why, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_text_font(why, RF_HINT, 0);
   lv_obj_set_style_text_color(why, lv_color_make(140, 140, 170), 0);
-  lv_obj_align(why, LV_ALIGN_CENTER, 0, -6);
+  lv_obj_align(why, LV_ALIGN_CENTER, 0, RS(-6));
 
-  lv_obj_t *btn = lv_btn_create(card);
-  lv_obj_set_size(btn, 90, 28);
-  lv_obj_align(btn, LV_ALIGN_CENTER, 0, 24);
+  lv_obj_t *btn = lv_button_create(card);
+  lv_obj_set_size(btn,RS(90),RS(28));
+  lv_obj_align(btn, LV_ALIGN_CENTER, 0, RS(24));
   lv_obj_set_style_bg_color(btn, lv_color_make(180, 60, 60), 0);
   lv_obj_set_style_radius(btn, 6, 0);
   lv_obj_add_event_cb(btn, macro_countdown_cancel_cb, LV_EVENT_CLICKED, nullptr);
 
   lv_obj_t *btn_lbl = lv_label_create(btn);
   lv_label_set_text(btn_lbl, "Cancel");
-  lv_obj_set_style_text_font(btn_lbl, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_text_font(btn_lbl, RF_14, 0);
   lv_obj_center(btn_lbl);
 
   macro_cd_timer = lv_timer_create(macro_countdown_tick_cb, 1000, nullptr);
@@ -13990,7 +16108,7 @@ static void macro_show_no_hid()
   if (macro_cd_popup || !macro_list_cont) return;
 
   macro_cd_popup = lv_obj_create(macro_list_cont);
-  lv_obj_set_size(macro_cd_popup, 320, 172);
+  lv_obj_set_size(macro_cd_popup, RUI(320, DISP_H_RES), RUI(172, DISP_V_RES));
   lv_obj_set_pos(macro_cd_popup, 0, 0);
   lv_obj_set_style_bg_color(macro_cd_popup, lv_color_black(), 0);
   lv_obj_set_style_bg_opa(macro_cd_popup, LV_OPA_70, 0);
@@ -14003,12 +16121,12 @@ static void macro_show_no_hid()
   lv_obj_t *msg = lv_label_create(macro_cd_popup);
   lv_label_set_text(msg, LV_SYMBOL_WARNING "  USB Mode is Serial - no keyboard this boot.\n"
                          "Switch to HID or HID+CDC and reboot.");
-  lv_obj_set_style_text_font(msg, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_text_font(msg, RF_14, 0);
   lv_obj_set_style_text_color(msg, lv_color_make(220, 200, 140), 0);
-  lv_label_set_long_mode(msg, LV_LABEL_LONG_WRAP);
-  lv_obj_set_width(msg, 280);
+  lv_label_set_long_mode(msg, LV_LABEL_LONG_MODE_WRAP);
+  lv_obj_set_width(msg,RS(280));
   lv_obj_set_style_text_align(msg, LV_TEXT_ALIGN_CENTER, 0);
-  lv_obj_align(msg, LV_ALIGN_CENTER, 0, 0);
+  lv_obj_align(msg, LV_ALIGN_CENTER, 0, RS(0));
 }
 
 static void macro_abort_cb(lv_event_t *e)
@@ -14020,8 +16138,8 @@ static void macro_abort_cb(lv_event_t *e)
 static void macro_play_ui_open(const char *name, uint32_t total)
 {
   macro_play_cont = lv_obj_create(usb_modal_cont);
-  lv_obj_set_size(macro_play_cont,320,172); lv_obj_set_pos(macro_play_cont,0,0);
-  lv_obj_set_style_bg_color(macro_play_cont,lv_color_make(8,12,28),0);
+  lv_obj_set_size(macro_play_cont, RUI(320, DISP_H_RES), RUI(172, DISP_V_RES)); lv_obj_set_pos(macro_play_cont,0,0);
+  lv_obj_set_style_bg_color(macro_play_cont,RUI(lv_color_make(8,12,28), lv_color_black()),0);
   lv_obj_set_style_bg_opa(macro_play_cont,LV_OPA_COVER,0);
   lv_obj_set_style_border_width(macro_play_cont,0,0);
   lv_obj_set_style_pad_all(macro_play_cont,0,0);
@@ -14032,16 +16150,16 @@ static void macro_play_ui_open(const char *name, uint32_t total)
 
   lv_obj_t*t=lv_label_create(macro_play_cont);
   lv_label_set_text_fmt(t,LV_SYMBOL_KEYBOARD "  %s",name);
-  lv_obj_set_style_text_font(t,&lv_font_montserrat_14,0);
+  lv_obj_set_style_text_font(t,RF_14,0);
   lv_obj_set_style_text_color(t,lv_color_make(180,180,220),0);
-  lv_label_set_long_mode(t,LV_LABEL_LONG_DOT);
-  lv_obj_set_width(t,280);
+  lv_label_set_long_mode(t,LV_LABEL_LONG_MODE_DOTS);
+  lv_obj_set_width(t,RS(280));
   lv_obj_set_style_text_align(t,LV_TEXT_ALIGN_CENTER,0);
-  lv_obj_align(t,LV_ALIGN_TOP_MID,0,14);
+  lv_obj_align(t,LV_ALIGN_TOP_MID,0,RY(14));
 
   macro_play_bar = lv_bar_create(macro_play_cont);
-  lv_obj_set_size(macro_play_bar,240,10);
-  lv_obj_align(macro_play_bar,LV_ALIGN_CENTER,0,-4);
+  lv_obj_set_size(macro_play_bar,RS(240),RS(10));
+  lv_obj_align(macro_play_bar,LV_ALIGN_CENTER,0,RS(-4));
   lv_bar_set_range(macro_play_bar,0,(int32_t)(total ? total : 1));
   lv_bar_set_value(macro_play_bar,0,LV_ANIM_OFF);
   lv_obj_set_style_bg_color(macro_play_bar,lv_color_make(30,34,60),LV_PART_MAIN);
@@ -14049,21 +16167,21 @@ static void macro_play_ui_open(const char *name, uint32_t total)
 
   macro_play_sub = lv_label_create(macro_play_cont);
   lv_label_set_text_fmt(macro_play_sub,"0 written - %u left",(unsigned)total);
-  lv_obj_set_style_text_font(macro_play_sub,&lv_font_montserrat_14,0);
+  lv_obj_set_style_text_font(macro_play_sub,RF_HINT,0);
   lv_obj_set_style_text_color(macro_play_sub,lv_color_make(150,150,170),0);
-  lv_obj_align(macro_play_sub,LV_ALIGN_CENTER,0,22);
+  lv_obj_align(macro_play_sub,LV_ALIGN_CENTER,0,RS(22));
 
   lv_obj_t*h=lv_label_create(macro_play_cont);
   lv_label_set_text(h,"tap to stop");
-  lv_obj_set_style_text_font(h,&dejavu_mono_14,0);
+  lv_obj_set_style_text_font(h,RF_MONOHINT,0);
   lv_obj_set_style_text_color(h,lv_color_make(80,80,100),0);
   lv_obj_set_style_text_opa(h,LV_OPA_60,0);
-  lv_obj_align(h,LV_ALIGN_BOTTOM_MID,0,-8);
+  lv_obj_align(h,LV_ALIGN_BOTTOM_MID,0,RYB(-8));
 }
 
 static void macro_play_ui_close()
 {
-  if (macro_play_cont) { lv_obj_del(macro_play_cont); macro_play_cont=nullptr; }
+  if (macro_play_cont) { lv_obj_delete(macro_play_cont); macro_play_cont=nullptr; }
   macro_play_bar = macro_play_sub = nullptr;
 }
 
@@ -14150,9 +16268,9 @@ static void macro_list_build()
 
   lv_obj_t*title=lv_label_create(macro_list_cont);
   lv_label_set_text(title,LV_SYMBOL_KEYBOARD "  macroPad");
-  lv_obj_set_style_text_font(title,&lv_font_montserrat_14,0);
+  lv_obj_set_style_text_font(title,RF_14,0);
   lv_obj_set_style_text_color(title,lv_color_make(180,180,220),0);
-  lv_obj_align(title,LV_ALIGN_TOP_MID,0,8);
+  lv_obj_align(title,LV_ALIGN_TOP_MID,0,RY(8));
 
   // ── Empty state ───────────────────────────────────────────────────────────
   // No tap zone is created at all, so the placeholder cannot be selected and
@@ -14160,24 +16278,25 @@ static void macro_list_build()
   if (scripts_n == 0) {
     lv_obj_t*msg=lv_label_create(macro_list_cont);
     lv_label_set_text(msg,"No scripts yet");
-    lv_obj_set_style_text_font(msg,&lv_font_montserrat_16,0);
+    lv_obj_set_style_text_font(msg,RF_24,0);
     lv_obj_set_style_text_color(msg,lv_color_make(140,140,160),0);
-    lv_obj_align(msg,LV_ALIGN_CENTER,0,-12);
+    lv_obj_align(msg,LV_ALIGN_CENTER,0,RS(-12));
 
     lv_obj_t*sub=lv_label_create(macro_list_cont);
     lv_label_set_text_fmt(sub,"upload to %s via the web UI",SCRIPTS_DIR_FS);
-    lv_obj_set_style_text_font(sub,&lv_font_montserrat_14,0);
+    lv_obj_set_style_text_font(sub,RF_HINT,0);
     lv_obj_set_style_text_color(sub,lv_color_make(100,100,120),0);
-    lv_label_set_long_mode(sub,LV_LABEL_LONG_WRAP);
-    lv_obj_set_width(sub,280);
+    lv_label_set_long_mode(sub,LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_width(sub,RS(280));
     lv_obj_set_style_text_align(sub,LV_TEXT_ALIGN_CENTER,0);
-    lv_obj_align(sub,LV_ALIGN_CENTER,0,20);
+    lv_obj_align(sub,LV_ALIGN_CENTER,0,RS(20));
 
     lv_obj_t*h=lv_label_create(macro_list_cont);
     lv_label_set_text(h,"hold to go back");
+    lv_obj_set_style_text_font(h,RF_HINT,0);
     lv_obj_set_style_text_color(h,lv_color_make(100,100,120),0);
     lv_obj_set_style_text_opa(h,LV_OPA_60,0);
-    lv_obj_align(h,LV_ALIGN_BOTTOM_MID,0,-4);
+    lv_obj_align(h,LV_ALIGN_BOTTOM_MID,0,RYB(-4));
     return;
   }
 
@@ -14187,36 +16306,36 @@ static void macro_list_build()
     lv_label_set_text(larr,LV_SYMBOL_LEFT);
     lv_obj_set_style_text_font(larr,&lv_font_montserrat_48,0);
     lv_obj_set_style_text_color(larr,lv_color_make(80,100,180),0);
-    lv_obj_align(larr,LV_ALIGN_LEFT_MID,6,0);
+    lv_obj_align(larr,LV_ALIGN_LEFT_MID,RX(6),0);
     usb_zone(macro_list_cont,0,30,60,120,macro_left_cb);
 
     lv_obj_t*rarr=lv_label_create(macro_list_cont);
     lv_label_set_text(rarr,LV_SYMBOL_RIGHT);
     lv_obj_set_style_text_font(rarr,&lv_font_montserrat_48,0);
     lv_obj_set_style_text_color(rarr,lv_color_make(80,100,180),0);
-    lv_obj_align(rarr,LV_ALIGN_RIGHT_MID,-6,0);
+    lv_obj_align(rarr,LV_ALIGN_RIGHT_MID,RXR(-6),0);
     usb_zone(macro_list_cont,260,30,60,120,macro_right_cb);
   }
 
   lv_obj_t*name_lbl=lv_label_create(macro_list_cont);
   lv_label_set_text(name_lbl,scripts_list[macro_idx].name);
-  lv_obj_set_style_text_font(name_lbl,&lv_font_montserrat_16,0);
+  lv_obj_set_style_text_font(name_lbl,RF_24,0);
   lv_obj_set_style_text_color(name_lbl,lv_color_white(),0);
-  lv_label_set_long_mode(name_lbl,LV_LABEL_LONG_DOT);
-  lv_obj_set_width(name_lbl,190);
+  lv_label_set_long_mode(name_lbl,LV_LABEL_LONG_MODE_DOTS);
+  lv_obj_set_width(name_lbl,RS(190));
   lv_obj_set_style_text_align(name_lbl,LV_TEXT_ALIGN_CENTER,0);
-  lv_obj_align(name_lbl,LV_ALIGN_CENTER,0,-14);
+  lv_obj_align(name_lbl,LV_ALIGN_CENTER,0,RS(-14));
 
   lv_obj_t*sub=lv_label_create(macro_list_cont);
   lv_label_set_text_fmt(sub,"%u chars",(unsigned)scripts_list[macro_idx].chars);
-  lv_obj_set_style_text_font(sub,&lv_font_montserrat_14,0);
+  lv_obj_set_style_text_font(sub,RF_HINT,0);
   lv_obj_set_style_text_color(sub,lv_color_make(150,130,220),0);
-  lv_obj_align(sub,LV_ALIGN_CENTER,0,14);
+  lv_obj_align(sub,LV_ALIGN_CENTER,0,RS(14));
 
   // Centre tap zone, inset like the carousel's so it cannot swallow the arrows.
   {
     lv_obj_t *z = lv_obj_create(macro_list_cont);
-    lv_obj_set_size(z,200,120); lv_obj_set_pos(z,60,30);
+    lv_obj_set_size(z,RS(200),RS(120)); lv_obj_set_pos(z,RX(60),RY(30));
     lv_obj_set_style_bg_opa(z,LV_OPA_TRANSP,0);
     lv_obj_set_style_border_width(z,0,0); lv_obj_set_style_pad_all(z,0,0);
     lv_obj_set_style_radius(z,0,0); lv_obj_set_style_shadow_width(z,0,0);
@@ -14230,28 +16349,28 @@ static void macro_list_build()
   lv_obj_t*pos=lv_label_create(macro_list_cont);
   if (scripts_truncated) lv_label_set_text_fmt(pos,"%d/%d+",macro_idx+1,scripts_n);
   else                   lv_label_set_text_fmt(pos,"%d/%d", macro_idx+1,scripts_n);
-  lv_obj_set_style_text_font(pos,&dejavu_mono_14,0);
+  lv_obj_set_style_text_font(pos,RF_MONOHINT,0);
   lv_obj_set_style_text_color(pos,lv_color_make(80,80,100),0);
-  lv_obj_align(pos,LV_ALIGN_BOTTOM_MID,0,-2);
+  lv_obj_align(pos,LV_ALIGN_BOTTOM_MID,0,RYB(-2));
 
   lv_obj_t*hint=lv_label_create(macro_list_cont);
   lv_label_set_text(hint,"hold to go back");
   lv_obj_set_style_text_color(hint,lv_color_make(80,80,100),0);
   lv_obj_set_style_text_opa(hint,LV_OPA_60,0);
-  lv_obj_set_style_text_font(hint,&dejavu_mono_14,0);
-  lv_obj_align(hint,LV_ALIGN_BOTTOM_MID,0,-18);
+  lv_obj_set_style_text_font(hint,RF_MONOHINT,0);
+  lv_obj_align(hint,LV_ALIGN_BOTTOM_MID,0,RYB(-18));
 }
 
 static void open_macropad_list()
 {
   macro_countdown_cancel();
-  if (macro_list_cont) { lv_obj_del(macro_list_cont); macro_list_cont=nullptr; }
+  if (macro_list_cont) { lv_obj_delete(macro_list_cont); macro_list_cont=nullptr; }
   scripts_scan();
   macro_idx = 0;
 
   macro_list_cont=lv_obj_create(usb_modal_cont);
-  lv_obj_set_size(macro_list_cont,320,172); lv_obj_set_pos(macro_list_cont,0,0);
-  lv_obj_set_style_bg_color(macro_list_cont,lv_color_make(8,12,28),0);
+  lv_obj_set_size(macro_list_cont, RUI(320, DISP_H_RES), RUI(172, DISP_V_RES)); lv_obj_set_pos(macro_list_cont,0,0);
+  lv_obj_set_style_bg_color(macro_list_cont,RUI(lv_color_make(8,12,28), lv_color_black()),0);
   lv_obj_set_style_bg_opa(macro_list_cont,LV_OPA_COVER,0);
   lv_obj_set_style_border_width(macro_list_cont,0,0);
   lv_obj_set_style_pad_all(macro_list_cont,0,0);
@@ -14263,13 +16382,13 @@ static void open_macropad_list()
 static void usb_modal_longpress_cb(lv_event_t *e)
 {
   if (lv_event_get_code(e)!=LV_EVENT_LONG_PRESSED) return;
-  lv_indev_wait_release(lv_indev_get_act());
+  lv_indev_wait_release(lv_indev_active());
 
   // macroPad list is one level deeper than the carousel, so a hold there steps
   // back to the carousel rather than closing the modal outright.
   if (macro_list_cont) {
     macro_countdown_cancel();   // child of macro_list_cont — must go first
-    lv_obj_del(macro_list_cont); macro_list_cont=nullptr;
+    lv_obj_delete(macro_list_cont); macro_list_cont=nullptr;
     usb_carousel_build();
     return;
   }
@@ -14277,7 +16396,10 @@ static void usb_modal_longpress_cb(lv_event_t *e)
   if (!usb_editor_cont) {
     se_usb_lbl = se_usb_desc = nullptr;
     for (int i=0;i<3;i++) se_usb_dot[i]=nullptr;
-    if (usb_modal_cont) { lv_obj_del(usb_modal_cont); usb_modal_cont=nullptr; }
+    if (usb_modal_cont) { lv_obj_delete(usb_modal_cont); usb_modal_cont=nullptr; }
+#if BOARD_HAS_QUICK_SETTINGS
+    if (usb_from_qs) { usb_from_qs = false; lv_async_call(qs_menu_open_async, nullptr); }
+#endif
     return;
   }
   close_usb_editor();          // unchanged: falls through. changed: ESP.restart(), never returns.
@@ -14291,10 +16413,12 @@ static void show_usb_carousel(void)
   if (usb_modal_cont || modal_cont || overlay_cont) return;
   usb_carousel_idx = UCI_USB_MODE;   // always open on the item the long-press used to reach
 
-  usb_modal_cont=lv_obj_create(lv_scr_act());
+  // Round: on the real screen, full panel — the layout below is mapped onto
+  // the circle with RX/RY/RS (identity on the LCD boards).
+  usb_modal_cont=lv_obj_create(RUI(ui_parent(), lv_screen_active()));
   lv_obj_set_size(usb_modal_cont,LV_PCT(100),LV_PCT(100));
-  lv_obj_align(usb_modal_cont,LV_ALIGN_CENTER,0,0);
-  lv_obj_set_style_bg_color(usb_modal_cont,lv_color_make(8,12,28),0);
+  lv_obj_align(usb_modal_cont,LV_ALIGN_CENTER,0,RS(0));
+  lv_obj_set_style_bg_color(usb_modal_cont,RUI(lv_color_make(8,12,28), lv_color_black()),0);
   lv_obj_set_style_bg_opa(usb_modal_cont,LV_OPA_COVER,0);
   lv_obj_set_style_border_width(usb_modal_cont,0,0);
   lv_obj_set_style_pad_all(usb_modal_cont,0,0);
@@ -14477,7 +16601,7 @@ static void hid_pad_set_mode(bool pad)
 // second hit within 400 ms is the same swipe and is dropped.
 static void hid_jiggle_gesture_cb(lv_event_t * /*e*/)
 {
-  const lv_dir_t d = lv_indev_get_gesture_dir(lv_indev_get_act());
+  const lv_dir_t d = lv_indev_get_gesture_dir(lv_indev_active());
   if (d != LV_DIR_LEFT && d != LV_DIR_RIGHT) return;   // vertical: leave it alone
   swipe_consumed_tap = true;   // the CLICKED that follows must not close the overlay
 
@@ -14579,7 +16703,7 @@ static void hid_jiggle_arm()
 
 static void hid_jiggle_stop()
 {
-  if (hid_jiggle_timer) { lv_timer_del(hid_jiggle_timer); hid_jiggle_timer = nullptr; }
+  if (hid_jiggle_timer) { lv_timer_delete(hid_jiggle_timer); hid_jiggle_timer = nullptr; }
   hid_armed = false;
 #if BOARD_HAS_JOYSTICK
   // The overlay can be closed by touch while the stick button is held, or while
@@ -14630,6 +16754,22 @@ static void usb_persona_begin()
                   persona, want_hid, want_serial, recovery ? " (BOOT recovery)" : "");
   }
 }
+// BOOT short press (AMOLED) from anywhere in this modal: close all of it
+// without committing anything — the same as backing out level by level.
+static void usb_modal_close_all()
+{
+#if BOARD_HAS_QUICK_SETTINGS
+  usb_from_qs = false;
+#endif
+  if (!usb_modal_cont) return;
+  macro_countdown_cancel();       // children of usb_modal_cont: drop them first
+  macro_play_ui_close();
+  macro_list_cont = nullptr;
+  usb_editor_cont = nullptr;
+  se_usb_lbl = se_usb_desc = nullptr;
+  for (int i = 0; i < 3; i++) se_usb_dot[i] = nullptr;
+  lv_obj_delete(usb_modal_cont); usb_modal_cont = nullptr;
+}
 #endif // BOARD_HAS_USB_HID
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -14661,7 +16801,12 @@ static void ac_pt(int cx, int cy, int r, float adeg,
 static void aclock_draw_cb(lv_event_t *e)
 {
   lv_layer_t *layer = lv_event_get_layer(e);
-  const int cx = 160, cy = 86, R = 76;
+  // Centre of the overlay itself (draw coordinates are absolute). Identical to
+  // the old 160/86 on the LCD boards, where the overlay is the whole screen.
+  lv_area_t ca;
+  lv_obj_get_coords(lv_event_get_target_obj(e), &ca);
+  const int cx = (ca.x1 + ca.x2 + 1) / 2, cy = (ca.y1 + ca.y2 + 1) / 2;
+  const int R  = RUI(76, 212);
 
   time_t now_t = time(nullptr);
   struct tm tm; localtime_r(&now_t, &tm);
@@ -14701,7 +16846,9 @@ static void aclock_draw_cb(lv_event_t *e)
     edge.color       = lv_color_make(100, 180, 255);
     edge.opa         = LV_OPA_80;
     if (mn > 0) lv_draw_arc(layer, &edge);
+  }
 
+  {
     // ── Thin seconds arc — from 12 to current second (faint) ─────────────
     lv_draw_arc_dsc_t sarc;
     lv_draw_arc_dsc_init(&sarc);
@@ -14737,7 +16884,7 @@ static void aclock_draw_cb(lv_event_t *e)
     float a    = i * 6.0f;
     bool  is5  = (i % 5 == 0);   // on an hour mark
     tick.width = is5 ? 2 : 1;
-    int   inner = is5 ? R - 14 : R - 7;
+    int   inner = is5 ? R - RUI(14, 26) : R - RUI(7, 13);
     tick.color  = is5 ? lv_color_make(180, 210, 255)
                       : lv_color_make(80, 120, 180);
     ac_pt(cx, cy, R - 2, a, &tick.p1.x, &tick.p1.y);
@@ -14749,10 +16896,10 @@ static void aclock_draw_cb(lv_event_t *e)
   static const char *hn[12] = {
     "12","1","2","3","4","5","6","7","8","9","10","11"
   };
-  const int R_NUM = R - 24;
+  const int R_NUM = R - RUI(24, 48);
   lv_draw_label_dsc_t ldsc;
   lv_draw_label_dsc_init(&ldsc);
-  ldsc.font  = &lv_font_montserrat_14;
+  ldsc.font  = RUI(&lv_font_montserrat_14, &lv_font_montserrat_24);
   ldsc.color = lv_color_make(200, 230, 255);
   ldsc.opa   = LV_OPA_COVER;
   ldsc.align = LV_TEXT_ALIGN_CENTER;
@@ -14761,8 +16908,8 @@ static void aclock_draw_cb(lv_event_t *e)
     int   nx = (int)(cx + R_NUM * sinf(a * 0.017453293f) + 0.5f);
     int   ny = (int)(cy - R_NUM * cosf(a * 0.017453293f) + 0.5f);
     lv_area_t la = {
-      (lv_coord_t)(nx - 14), (lv_coord_t)(ny - 9),
-      (lv_coord_t)(nx + 14), (lv_coord_t)(ny + 9)
+      (lv_coord_t)(nx - RUI(14, 24)), (lv_coord_t)(ny - RUI(9, 14)),
+      (lv_coord_t)(nx + RUI(14, 24)), (lv_coord_t)(ny + RUI(9, 14))
     };
     // LVGL v9: text is set in dsc.text, lv_draw_label takes 3 args
     ldsc.text = hn[i];
@@ -14772,7 +16919,7 @@ static void aclock_draw_cb(lv_event_t *e)
   // ── 6. Hour hand (thick, 55% R) ───────────────────────────────────────────
   lv_draw_line_dsc_t hh;
   lv_draw_line_dsc_init(&hh);
-  hh.width = 5; hh.color = lv_color_white(); hh.opa = LV_OPA_COVER;
+  hh.width = RUI(5, 10); hh.color = lv_color_white(); hh.opa = LV_OPA_COVER;
   hh.round_start = 1; hh.round_end = 1;
   hh.p1.x = (lv_value_precise_t)cx;
   hh.p1.y = (lv_value_precise_t)cy;
@@ -14782,7 +16929,7 @@ static void aclock_draw_cb(lv_event_t *e)
   // ── 7. Minute hand (thin, 80% R) ──────────────────────────────────────────
   lv_draw_line_dsc_t mh;
   lv_draw_line_dsc_init(&mh);
-  mh.width = 2; mh.color = lv_color_white(); mh.opa = LV_OPA_COVER;
+  mh.width = RUI(2, 4); mh.color = lv_color_white(); mh.opa = LV_OPA_COVER;
   mh.round_start = 1; mh.round_end = 1;
   mh.p1.x = (lv_value_precise_t)cx;
   mh.p1.y = (lv_value_precise_t)cy;
@@ -14794,18 +16941,32 @@ static void aclock_draw_cb(lv_event_t *e)
   lv_draw_arc_dsc_init(&dot);
   dot.center.x   = (lv_value_precise_t)cx;
   dot.center.y   = (lv_value_precise_t)cy;
-  dot.radius      = 5;
+  dot.radius      = RUI(5, 9);
   dot.start_angle = 0;
   dot.end_angle   = 360;
-  dot.width       = 5;
+  dot.width       = RUI(5, 9);
   dot.color       = lv_color_make(60, 140, 255);
   dot.opa         = LV_OPA_COVER;
   lv_draw_arc(layer, &dot);
 }
 
+// Redraw whenever the wall-clock second changes. The timer used to fire every
+// 60 s counted from when the clock was opened, not from the minute boundary:
+// opened at hh:mm:20, it redrew at hh:(mm+1):20, so the first minute change
+// showed up to 59 s late (the hand sat on the old minute), the seconds arc
+// stayed frozen at whatever second the last redraw happened to land on, and
+// how wrong it looked depended on when it was opened — hence "sometimes fine
+// on the 2nd minute, fine again after reopening". Polling at 250 ms and
+// redrawing once per new second keeps the minute hand on time to within a
+// quarter second and makes the seconds arc actually sweep.
+static time_t aclock_last_t = 0;
 static void aclock_refresh_cb(lv_timer_t * /*t*/)
 {
-  if (overlay_cont) lv_obj_invalidate(overlay_cont);
+  if (!overlay_cont) return;
+  const time_t now_t = time(nullptr);
+  if (now_t == aclock_last_t) return;
+  aclock_last_t = now_t;
+  lv_obj_invalidate(overlay_cont);
 }
 
 #if BOARD_HAS_USB_HID
@@ -14816,9 +16977,9 @@ static void aclock_refresh_cb(lv_timer_t * /*t*/)
 static void aclock_longpress_cb(lv_event_t *e)
 {
   if (lv_event_get_code(e) != LV_EVENT_LONG_PRESSED) return;
-  lv_indev_wait_release(lv_indev_get_act());
-  if (aclock_timer) { lv_timer_del(aclock_timer); aclock_timer = nullptr; }
-  if (overlay_cont) { lv_obj_del(overlay_cont); overlay_cont = nullptr; }
+  lv_indev_wait_release(lv_indev_active());
+  if (aclock_timer) { lv_timer_delete(aclock_timer); aclock_timer = nullptr; }
+  if (overlay_cont) { lv_obj_delete(overlay_cont); overlay_cont = nullptr; }
   show_usb_carousel();
 }
 #endif
@@ -14828,27 +16989,1237 @@ static void show_analog_clock()
   if (overlay_cont) return;
   overlay_cont = make_overlay(lv_color_make(4, 8, 24));  // deep navy
   lv_obj_add_event_cb(overlay_cont, aclock_draw_cb, LV_EVENT_DRAW_MAIN, nullptr);
-#if BOARD_HAS_USB_HID
+#if BOARD_POCKET_TOUCH
+  // Pocket-safe: taps do nothing here; a hold (or BOOT) goes back to the home
+  // clock. USB Options moved to the BOOT long-press menu.
+  lv_obj_remove_event_cb(overlay_cont, overlay_close_event_cb);
+  lv_obj_add_event_cb(overlay_cont, overlay_close_longpress_cb, LV_EVENT_LONG_PRESSED, nullptr);
+#elif BOARD_HAS_USB_HID
   lv_obj_add_event_cb(overlay_cont, aclock_longpress_cb, LV_EVENT_LONG_PRESSED, nullptr);
 #endif
-  // Refresh every 60 s so clock stays accurate; also invalidates on open
-  aclock_timer = lv_timer_create(aclock_refresh_cb, 60000, nullptr);
+  // Checked 4x a second, redrawn once per new second (see aclock_refresh_cb)
+  aclock_last_t = time(nullptr);
+  aclock_timer  = lv_timer_create(aclock_refresh_cb, 250, nullptr);
   Serial.println("[CLOCK] Analog clock opened");
 }
 
 static void zone_ur_cb(lv_event_t *e)
-{ if (lv_event_get_code(e) == LV_EVENT_CLICKED) show_analog_clock(); }
+{ if (lv_event_get_code(e) == HOME_ZONE_EVENT) { home_zone_hold_done(); show_analog_clock(); } }
 
 static void zone_ll_cb(lv_event_t *e)
-{ if (lv_event_get_code(e) == LV_EVENT_CLICKED) show_status_screen(); }
+{ if (lv_event_get_code(e) == HOME_ZONE_EVENT) { home_zone_hold_done(); show_status_screen(); } }
 
 static void zone_lr_cb(lv_event_t *e)
-{ if (lv_event_get_code(e) == LV_EVENT_CLICKED) show_battery_screen(); }
+{ if (lv_event_get_code(e) == HOME_ZONE_EVENT) { home_zone_hold_done(); show_battery_screen(); } }
+
+#if BOARD_HAS_DISPLAY_BUTTON
+#if BOARD_HAS_QUICK_SETTINGS
+static void qs_close();
+#endif
+// ══════════════════════════════════════════════════════════════════════════════
+//  HOME BUTTON (AMOLED: BOOT short press)
+// ══════════════════════════════════════════════════════════════════════════════
+// Back to the home clock from wherever the user is, using each screen's own
+// exit path so its timers, game state and buzzer are torn down the way they
+// are when the user backs out by hand. Nothing is saved on the way: an open
+// editor is abandoned, exactly as if the user had never entered it (only its
+// "hold to save" commits). A ringing alarm is acknowledged, as a tap would.
+static void go_home()
+{
+#if BOARD_HAS_QUICK_SETTINGS
+  qs_close();
+#endif
+  if (apps_cont) apps_close();                       // every game's *_stop()
+  if (math_fail_tmr) { lv_timer_delete(math_fail_tmr); math_fail_tmr = nullptr; }
+  if (math_cont)     { lv_obj_delete(math_cont);       math_cont = nullptr; }
+  if (modal_cont)    modal_close();                  // settings carousel/editors
+#if BOARD_HAS_USB_HID
+  usb_modal_close_all();                             // USB carousel / macroPad
+#endif
+  if (overlay_cont) {                                // GIF, status, battery, clock...
+    swipe_consumed_tap = false;
+    lv_obj_send_event(overlay_cont, LV_EVENT_CLICKED, nullptr);   // its own tap-to-close
+  }
+  Serial.println("[UI] Home (BOOT button)");
+}
+#endif
+
+#if BOARD_HAS_QUICK_SETTINGS
+// ══════════════════════════════════════════════════════════════════════════════
+//  QUICK SETTINGS (AMOLED: BOOT long press)
+// ══════════════════════════════════════════════════════════════════════════════
+//  The device's settings menu on the AMOLED: a vertical list on the round
+//  panel that scrolls and snaps each row to the centre. It holds what the home
+//  clock's touch menus used to (pocket-safe touch, BOARD_POCKET_TOUCH):
+//  CLOCK / TIMER / ALARM / WiFi from the settings carousel, USB Options from
+//  the analog clock's long-press — plus Volume and Metronome. Table-driven:
+//  add a row to qs_items[] and an open function.
+//
+//  Exits: BOOT short press = home from anywhere; long-press = one level back
+//  (screen -> menu -> home), and the menu reopens on the row you came from.
+//  Volume is a full-screen dial, applied live while turning and written to
+//  config.ini ([audio] volume) once, when the finger lifts.
+// ══════════════════════════════════════════════════════════════════════════════
+static lv_obj_t   *qs_cont       = nullptr;   // the menu or the dial, full panel
+static lv_obj_t   *qs_vol_lbl    = nullptr;   // "65%"
+static lv_obj_t   *qs_vol_icon   = nullptr;   // speaker symbol, changes with level
+static lv_timer_t *qs_beep_timer = nullptr;
+static int         qs_vol_saved  = -1;        // value at the last config write
+
+static int         qs_last_idx   = 0;         // row the menu reopens centred on
+
+static void qs_volume_open();
+static void qs_metronome_open();
+static void qs_flashlight_open();
+static void qs_shortcuts_open();
+static void qs_stopwatch_open();
+static void sw_ui_close();
+static void sw_pwr_click(int64_t t_us);
+static bool qs_sw_on = false;
+static void sc_run(uint8_t act, bool dark);
+static int  sc_level = 0;          // Shortcuts menu: 1 = slot list, 2 = action picker
+static void qs_flashlight_start(bool from_dark);
+static void qs_flashlight_stop();
+static bool qs_fl_on       = false;
+static bool qs_fl_from_dark = false;
+#if BOARD_HAS_MICROPHONE
+static void qs_tuner_open();
+static void qs_tuner_stop();
+static bool qs_tuner_on = false;
+#endif
+static void qs_clock_open();
+static void qs_timer_open();
+static void qs_alarm_open();
+static void qs_wifi_open();
+#if BOARD_HAS_USB_HID
+static void qs_usb_open();
+#endif
+
+struct QsItem { const char *icon; const char *name; void (*open)(); };
+static const QsItem qs_items[] = {
+  { LV_SYMBOL_HOME,       "Clock",       qs_clock_open },
+  { LV_SYMBOL_STOP,       "Timer",       qs_timer_open },
+  { LV_SYMBOL_PLAY,       "Stopwatch",   qs_stopwatch_open },
+  { LV_SYMBOL_BELL,       "Alarm",       qs_alarm_open },
+  { LV_SYMBOL_WIFI,       "WiFi",        qs_wifi_open },
+#if BOARD_HAS_USB_HID
+  { LV_SYMBOL_USB,        "USB Options", qs_usb_open },
+#endif
+  { LV_SYMBOL_VOLUME_MAX, "Volume",      qs_volume_open },
+  { LV_SYMBOL_LOOP,       "Metronome",   qs_metronome_open },
+#if BOARD_HAS_MICROPHONE
+  { LV_SYMBOL_AUDIO,      "Guitar Tuner", qs_tuner_open },
+#endif
+  { LV_SYMBOL_KEYBOARD,   "Shortcuts",   qs_shortcuts_open },
+  { LV_SYMBOL_CHARGE,     "Flashlight",  qs_flashlight_open },
+};
+static const int QS_ITEM_COUNT = sizeof(qs_items) / sizeof(qs_items[0]);
+
+static void qs_close()
+{
+  qs_flashlight_stop();
+  sw_ui_close();
+  sc_level = 0;
+#if BOARD_HAS_MICROPHONE
+  qs_tuner_stop();
+#endif
+  if (qs_beep_timer) { lv_timer_delete(qs_beep_timer); qs_beep_timer = nullptr; BOARD_BUZZER_WRITE(0); }
+  if (qs_cont) { lv_obj_delete(qs_cont); qs_cont = nullptr; }
+  qs_vol_lbl = qs_vol_icon = nullptr;
+}
+
+// Screen changes run from lv_async_call(): the handlers below fire on an object
+// inside qs_cont, and deleting qs_cont (which every screen change does) while
+// LVGL is still dispatching that object's event would leave it walking freed
+// memory.
+static void qs_async_back(void * /*unused*/)
+{
+  if (qs_fl_on && qs_fl_from_dark) {   // flashlight from a triple-click:
+    qs_close();                        // back to the dark screen it came from
+    BOARD_DISPLAY_OFF();
+    return;
+  }
+  if (sc_level == 2) { qs_shortcuts_open(); return; }   // action picker -> slot list
+  bool sub = qs_vol_lbl != nullptr || qs_fl_on || sc_level == 1 || qs_sw_on;  // a screen under the menu: back to it
+#if BOARD_HAS_MICROPHONE
+  sub = sub || qs_tuner_on;
+#endif
+  if (sub) qs_menu_open();          // dial / tuner / flashlight -> menu
+  else     qs_close();              // menu -> home
+}
+
+static void qs_async_open(void *idx)
+{
+  const int i = (int)(intptr_t)idx;
+  if (i >= 0 && i < QS_ITEM_COUNT) { qs_last_idx = i; qs_items[i].open(); }
+}
+
+static void qs_back_longpress_cb(lv_event_t *e)
+{
+  if (lv_event_get_code(e) != LV_EVENT_LONG_PRESSED) return;
+  lv_indev_wait_release(lv_indev_active());
+  lv_async_call(qs_async_back, nullptr);
+}
+
+// Fresh full-panel black screen on the real screen, above the home clock.
+static lv_obj_t *qs_new_screen()
+{
+  qs_close();
+  qs_cont = lv_obj_create(lv_screen_active());
+  lv_obj_set_size(qs_cont, DISP_H_RES, DISP_V_RES);
+  lv_obj_set_pos(qs_cont, 0, 0);
+  lv_obj_set_style_bg_color(qs_cont, lv_color_black(), 0);
+  lv_obj_set_style_bg_opa(qs_cont, LV_OPA_COVER, 0);
+  lv_obj_set_style_border_width(qs_cont, 0, 0);
+  lv_obj_set_style_pad_all(qs_cont, 0, 0);
+  lv_obj_set_style_radius(qs_cont, 0, 0);
+  lv_obj_set_style_text_font(qs_cont, &lv_font_montserrat_24, 0);
+  lv_obj_set_style_text_color(qs_cont, lv_color_white(), 0);
+  lv_obj_set_scrollable(qs_cont, false);
+  lv_obj_add_event_cb(qs_cont, qs_back_longpress_cb, LV_EVENT_LONG_PRESSED, nullptr);
+  return qs_cont;
+}
+
+static void qs_hint(lv_obj_t *parent, const char *text)
+{
+  lv_obj_t *h = lv_label_create(parent);
+  lv_label_set_text(h, text);
+  lv_obj_set_style_text_font(h, &lv_font_montserrat_16, 0);
+  lv_obj_set_style_text_color(h, lv_color_make(100, 100, 120), 0);
+  lv_obj_align(h, LV_ALIGN_BOTTOM_MID, 0, -40);
+}
+
+// ── Menu ─────────────────────────────────────────────────────────────────────
+static void qs_item_cb(lv_event_t *e)
+{
+  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  lv_async_call(qs_async_open, lv_event_get_user_data(e));
+}
+
+static void qs_menu_open()
+{
+  lv_obj_t *scr = qs_new_screen();
+
+  // Seven rows do not fit the circle at a finger-friendly size, so they sit in
+  // a vertical list that scrolls and snaps the nearest row to the centre —
+  // where the circle is widest. The padding lets the first and the last row
+  // reach the centre too.
+  const int ROW_W = 300, ROW_H = 60, GAP = 14;
+  lv_obj_t *lst = lv_obj_create(scr);
+  lv_obj_set_size(lst, DISP_H_RES, DISP_V_RES);
+  lv_obj_set_pos(lst, 0, 0);
+  lv_obj_set_style_bg_opa(lst, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(lst, 0, 0);
+  lv_obj_set_style_radius(lst, 0, 0);
+  lv_obj_set_style_pad_hor(lst, 0, 0);
+  lv_obj_set_style_pad_ver(lst, DISP_V_RES / 2 - ROW_H / 2, 0);
+  lv_obj_set_style_pad_row(lst, GAP, 0);
+  lv_obj_set_flex_flow(lst, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_flex_align(lst, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_scroll_dir(lst, LV_DIR_VER);
+  lv_obj_set_scroll_snap_y(lst, LV_SCROLL_SNAP_CENTER);
+  lv_obj_set_scrollbar_mode(lst, LV_SCROLLBAR_MODE_OFF);
+  lv_obj_add_event_cb(lst, qs_back_longpress_cb, LV_EVENT_LONG_PRESSED, nullptr);
+
+  for (int i = 0; i < QS_ITEM_COUNT; i++) {
+    lv_obj_t *row = lv_obj_create(lst);
+    lv_obj_set_size(row, ROW_W, ROW_H);
+    lv_obj_set_style_bg_color(row, lv_color_make(30, 38, 72), 0);
+    lv_obj_set_style_bg_color(row, lv_color_make(60, 80, 140), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(row, 0, 0);
+    lv_obj_set_style_radius(row, ROW_H / 2, 0);
+    lv_obj_set_scrollable(row, false);
+    lv_obj_add_event_cb(row, qs_item_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+    lv_obj_add_event_cb(row, qs_back_longpress_cb, LV_EVENT_LONG_PRESSED, nullptr);
+
+    lv_obj_t *lbl = lv_label_create(row);
+    // WiFi shows its current mode on the row, as the old carousel did
+    if (qs_items[i].open == qs_wifi_open)
+      lv_label_set_text_fmt(lbl, "%s   WiFi: %s", qs_items[i].icon, wifi_cfg_mode_label());
+    else
+      lv_label_set_text_fmt(lbl, "%s   %s", qs_items[i].icon, qs_items[i].name);
+    // Explicit: the row is a plain lv_obj, and the default theme gives its
+    // children the theme's (dark-grey) text colour rather than qs_cont's
+    // white, which made the row read as disabled.
+    lv_obj_set_style_text_font(lbl, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_color(lbl, lv_color_white(), 0);
+    lv_obj_center(lbl);
+  }
+
+  // Reopen centred on the row last used (top of the list from BOOT)
+  if (qs_last_idx < 0 || qs_last_idx >= QS_ITEM_COUNT) qs_last_idx = 0;
+  lv_obj_update_layout(lst);
+  lv_obj_scroll_to_y(lst, qs_last_idx * (ROW_H + GAP), LV_ANIM_OFF);
+
+  // Title and hint float above the list, in the circle's narrow top and bottom
+  lv_obj_t *title = lv_label_create(scr);
+  lv_label_set_text(title, LV_SYMBOL_SETTINGS "  Settings");
+  lv_obj_set_style_text_color(title, lv_color_make(180, 180, 220), 0);
+  lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 40);
+  qs_hint(scr, "hold = back    BOOT = home");
+}
+
+// BOOT long press: the menu from its first row
+static void qs_menu_open_top()
+{
+  qs_last_idx = 0;
+  qs_menu_open();
+}
+
+// ── CLOCK / TIMER / ALARM / WiFi ────────────────────────────────────────────
+// The editors of the settings carousel, opened directly. They are built on
+// the carousel's modal (the carousel itself stays hidden beneath them), save
+// on a hold exactly as before, and the hold then returns here (modal_from_qs).
+static void qs_open_carousel_item(int idx)
+{
+  qs_close();
+  if (modal_cont) modal_close();
+  show_carousel();
+  if (!modal_cont) return;          // an overlay was open — go_home() closed it already
+  carousel_idx = idx;
+  carousel_build();
+  modal_from_qs = true;
+  carousel_open_item();
+}
+static void qs_clock_open() { qs_open_carousel_item(0); }
+static void qs_timer_open() { qs_open_carousel_item(1); }
+static void qs_alarm_open() { qs_open_carousel_item(2); }
+static void qs_wifi_open()  { qs_open_carousel_item(3); }
+
+#if BOARD_HAS_USB_HID
+// ── USB Options ─────────────────────────────────────────────────────────────
+// The USB carousel (USB mode, macroPad) that used to open from a hold on the
+// analog clock. A hold on it comes back here.
+static void qs_usb_open()
+{
+  qs_close();
+  show_usb_carousel();
+  usb_from_qs = (usb_modal_cont != nullptr);
+}
+#endif
+
+// ── Metronome ────────────────────────────────────────────────────────────────
+// Straight into the Metronome app (the same screen as Apps -> Metronome, no
+// math gate: there is nothing in it to protect). Hold to exit comes back to
+// this menu; BOOT still goes home.
+static void qs_metronome_open()
+{
+  qs_close();
+  if (apps_cont) apps_close();
+  show_apps();
+  apps_idx     = 3;          // Metronome
+  apps_from_qs = true;
+  app_screen_start();
+}
+
+#if BOARD_HAS_MICROPHONE
+// ── Guitar tuner ─────────────────────────────────────────────────────────────
+// The board's two microphones (ES7210) feed a YIN pitch detector running in
+// its own task (board_amoled_drivers.h); this screen only shows the result:
+//
+//                ─  ╭──── cents arc ────╮  +       -50 .. +50 cents, filled
+//                       from the centre; green within 5, amber within 15
+//                          A  2                    nearest note (chromatic)
+//                        +3 cents
+//                        110.4 Hz
+//                   E  A  D  G  B  E               nearest standard string lit
+//
+// Chromatic, A4 = 440 Hz. The mics and the detector run only while this
+// screen is open; hold (or BOOT) to leave.
+static lv_obj_t   *qs_tn_arc   = nullptr;
+static lv_obj_t   *qs_tn_note  = nullptr;
+static lv_obj_t   *qs_tn_oct   = nullptr;
+static lv_obj_t   *qs_tn_cents = nullptr;
+static lv_obj_t   *qs_tn_hz    = nullptr;
+static lv_obj_t   *qs_tn_str[6] = {};
+static lv_timer_t *qs_tn_timer = nullptr;
+static uint32_t    qs_tn_seq   = 0;
+static uint32_t    qs_tn_last_ms = 0;        // last clear pitch
+static float       qs_tn_hist[3] = {};       // median-of-3 against octave slips
+static int         qs_tn_hn    = 0;
+static float       qs_tn_cf    = 0.0f;       // smoothed cents
+static int         qs_tn_noteN = -1000;      // smoothed note's MIDI number
+
+static void qs_tuner_stop()
+{
+  if (qs_tn_timer) { lv_timer_delete(qs_tn_timer); qs_tn_timer = nullptr; }
+  if (qs_tuner_on) BOARD_MIC_STOP();
+  qs_tuner_on = false;
+  qs_tn_arc = qs_tn_note = qs_tn_oct = qs_tn_cents = qs_tn_hz = nullptr;
+  for (int i = 0; i < 6; i++) qs_tn_str[i] = nullptr;
+}
+
+static void qs_tuner_idle(bool dim_only)
+{
+  if (!qs_tn_note) return;
+  if (dim_only) {                               // keep the last note, faded
+    lv_obj_set_style_text_color(qs_tn_note, lv_color_make(70, 70, 90), 0);
+    lv_obj_set_style_text_color(qs_tn_oct,  lv_color_make(70, 70, 90), 0);
+    lv_obj_set_style_arc_color(qs_tn_arc, lv_color_make(60, 60, 80), LV_PART_INDICATOR);
+    return;
+  }
+  lv_label_set_text(qs_tn_note, "--");
+  lv_obj_set_style_text_color(qs_tn_note, lv_color_make(70, 70, 90), 0);
+  lv_label_set_text(qs_tn_oct, "");
+  lv_label_set_text(qs_tn_cents, "play a string");
+  lv_obj_set_style_text_color(qs_tn_cents, lv_color_make(120, 120, 140), 0);
+  lv_label_set_text(qs_tn_hz, "");
+  lv_arc_set_value(qs_tn_arc, 0);
+  for (int i = 0; i < 6; i++)
+    lv_obj_set_style_text_color(qs_tn_str[i], lv_color_make(70, 70, 90), 0);
+  qs_tn_noteN = -1000; qs_tn_hn = 0;
+}
+
+static void qs_tuner_tick(lv_timer_t * /*t*/)
+{
+  if (!qs_tn_note) return;
+  // Display switched off with PWR: nobody is looking, so stop the mics and
+  // the pitch detector rather than run them in a pocket. Waking shows home.
+  if (BOARD_DISPLAY_IS_OFF()) { qs_close(); return; }
+  const uint32_t now = millis();
+  const uint32_t seq = BOARD_TUNER_SEQ();
+  if (seq == qs_tn_seq) {
+    if (qs_tn_noteN > -1000 && now - qs_tn_last_ms > 2500) qs_tuner_idle(false);
+    return;
+  }
+  qs_tn_seq = seq;
+  const float hz = BOARD_TUNER_HZ();
+  if (hz <= 0.0f) {
+    if (qs_tn_noteN > -1000) {
+      if (now - qs_tn_last_ms > 2500)      qs_tuner_idle(false);
+      else if (now - qs_tn_last_ms > 400)  qs_tuner_idle(true);
+    }
+    return;
+  }
+  qs_tn_last_ms = now;
+
+  // median of the last three estimates rejects single octave/harmonic slips
+  qs_tn_hist[qs_tn_hn % 3] = hz; qs_tn_hn++;
+  float f = hz;
+  if (qs_tn_hn >= 3) {
+    const float a = qs_tn_hist[0], b = qs_tn_hist[1], c = qs_tn_hist[2];
+    f = fmaxf(fminf(a, b), fminf(fmaxf(a, b), c));
+  }
+  const float midi = 69.0f + 12.0f * log2f(f / 440.0f);
+  const int   n    = (int)lroundf(midi);
+  const float c    = (midi - n) * 100.0f;
+  if (n != qs_tn_noteN) { qs_tn_noteN = n; qs_tn_cf = c; }
+  else                  qs_tn_cf += 0.35f * (c - qs_tn_cf);   // steady the needle
+  const int ci = (int)lroundf(qs_tn_cf);
+
+  static const char *NAMES[12] = {"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"};
+  const int pc = ((n % 12) + 12) % 12;
+  const lv_color_t col =
+    (abs(ci) <= 5)  ? lv_color_make(60, 220, 90)  :
+    (abs(ci) <= 15) ? lv_color_make(240, 190, 60) : lv_color_make(240, 80, 70);
+  lv_label_set_text(qs_tn_note, NAMES[pc]);
+  lv_obj_set_style_text_color(qs_tn_note, col, 0);
+  lv_label_set_text_fmt(qs_tn_oct, "%d", n / 12 - 1);
+  lv_obj_set_style_text_color(qs_tn_oct, lv_color_make(150, 150, 170), 0);
+  if (abs(ci) <= 2) lv_label_set_text(qs_tn_cents, "in tune");
+  else              lv_label_set_text_fmt(qs_tn_cents, "%+d cents", ci);
+  lv_obj_set_style_text_color(qs_tn_cents, col, 0);
+  lv_label_set_text_fmt(qs_tn_hz, "%.1f Hz", (double)f);
+  lv_arc_set_value(qs_tn_arc, ci < -50 ? -50 : ci > 50 ? 50 : ci);
+  lv_obj_set_style_arc_color(qs_tn_arc, col, LV_PART_INDICATOR);
+
+  // nearest string of standard tuning (E2 A2 D3 G3 B3 E4)
+  static const int STR[6] = {40, 45, 50, 55, 59, 64};
+  int best = 0;
+  for (int i = 1; i < 6; i++) if (fabsf(midi - STR[i]) < fabsf(midi - STR[best])) best = i;
+  for (int i = 0; i < 6; i++)
+    lv_obj_set_style_text_color(qs_tn_str[i],
+      i == best ? (n == STR[i] ? col : lv_color_white()) : lv_color_make(70, 70, 90), 0);
+}
+
+static void qs_tuner_open()
+{
+  lv_obj_t *scr = qs_new_screen();
+  qs_tuner_on = BOARD_MIC_START();
+  if (!qs_tuner_on) {
+    lv_obj_t *err = lv_label_create(scr);
+    lv_label_set_text(err, LV_SYMBOL_WARNING "  Microphone not available");
+    lv_obj_set_style_text_color(err, lv_color_make(240, 120, 80), 0);
+    lv_obj_center(err);
+    qs_tuner_on = true;          // so a hold still goes back to the menu
+    qs_hint(scr, "hold = back");
+    // nothing to stop: BOARD_MIC_STOP() is a no-op when the mics never started
+    return;
+  }
+
+  qs_tn_arc = lv_arc_create(scr);
+  lv_obj_set_size(qs_tn_arc, 420, 420);
+  lv_obj_center(qs_tn_arc);
+  lv_obj_set_clickable(qs_tn_arc, false);       // display only: a hold anywhere goes back
+  lv_arc_set_mode(qs_tn_arc, LV_ARC_MODE_SYMMETRICAL);
+  lv_arc_set_bg_angles(qs_tn_arc, 210, 330);    // the top third of the circle
+  lv_arc_set_range(qs_tn_arc, -50, 50);
+  lv_arc_set_value(qs_tn_arc, 0);
+  lv_obj_set_style_arc_width(qs_tn_arc, 18, LV_PART_MAIN);
+  lv_obj_set_style_arc_color(qs_tn_arc, lv_color_make(30, 34, 50), LV_PART_MAIN);
+  lv_obj_set_style_arc_width(qs_tn_arc, 18, LV_PART_INDICATOR);
+  lv_obj_set_style_arc_color(qs_tn_arc, lv_color_make(60, 220, 90), LV_PART_INDICATOR);
+  lv_obj_set_style_bg_opa(qs_tn_arc, LV_OPA_TRANSP, LV_PART_KNOB);
+  lv_obj_set_style_pad_all(qs_tn_arc, 0, LV_PART_KNOB);
+
+  // centre mark and the flat / sharp ends of the scale
+  lv_obj_t *mark = lv_obj_create(scr);
+  lv_obj_set_size(mark, 4, 30);
+  lv_obj_align(mark, LV_ALIGN_TOP_MID, 0, 14);
+  lv_obj_set_style_bg_color(mark, lv_color_white(), 0);
+  lv_obj_set_style_border_width(mark, 0, 0);
+  lv_obj_set_style_radius(mark, 2, 0);
+  lv_obj_set_clickable(mark, false);
+  lv_obj_t *lo = lv_label_create(scr);
+  lv_label_set_text(lo, "-");
+  lv_obj_set_style_text_font(lo, &lv_font_montserrat_48, 0);
+  lv_obj_set_style_text_color(lo, lv_color_make(120, 120, 140), 0);
+  lv_obj_align(lo, LV_ALIGN_CENTER, -150, -78);
+  lv_obj_t *hi = lv_label_create(scr);
+  lv_label_set_text(hi, "+");
+  lv_obj_set_style_text_font(hi, &lv_font_montserrat_48, 0);
+  lv_obj_set_style_text_color(hi, lv_color_make(120, 120, 140), 0);
+  lv_obj_align(hi, LV_ALIGN_CENTER, 150, -78);
+
+  // note name, drawn at 2x (montserrat 48 is the largest font with letters)
+  qs_tn_note = lv_label_create(scr);
+  lv_obj_set_style_text_font(qs_tn_note, &lv_font_montserrat_48, 0);
+  lv_obj_set_style_transform_scale(qs_tn_note, 512, 0);
+  lv_obj_set_width(qs_tn_note, 90);
+  lv_obj_set_style_text_align(qs_tn_note, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_set_style_transform_pivot_x(qs_tn_note, 45, 0);
+  lv_obj_set_style_transform_pivot_y(qs_tn_note, 28, 0);
+  lv_obj_align(qs_tn_note, LV_ALIGN_CENTER, 0, -30);
+
+  qs_tn_oct = lv_label_create(scr);
+  lv_obj_set_style_text_font(qs_tn_oct, &montserrat_32_ascii, 0);
+  lv_obj_align(qs_tn_oct, LV_ALIGN_CENTER, 92, -6);
+
+  qs_tn_cents = lv_label_create(scr);
+  lv_obj_align(qs_tn_cents, LV_ALIGN_CENTER, 0, 62);
+  qs_tn_hz = lv_label_create(scr);
+  lv_obj_set_style_text_font(qs_tn_hz, &lv_font_montserrat_16, 0);
+  lv_obj_set_style_text_color(qs_tn_hz, lv_color_make(120, 120, 140), 0);
+  lv_obj_align(qs_tn_hz, LV_ALIGN_CENTER, 0, 96);
+
+  static const char *SN[6] = {"E", "A", "D", "G", "B", "E"};
+  for (int i = 0; i < 6; i++) {
+    qs_tn_str[i] = lv_label_create(scr);
+    lv_label_set_text(qs_tn_str[i], SN[i]);
+    lv_obj_set_style_text_font(qs_tn_str[i], &montserrat_32_ascii, 0);
+    lv_obj_align(qs_tn_str[i], LV_ALIGN_CENTER, -110 + i * 44, 140);
+  }
+  qs_hint(scr, "hold = back");
+
+  qs_tn_seq = BOARD_TUNER_SEQ();
+  qs_tuner_idle(false);
+  qs_tn_timer = lv_timer_create(qs_tuner_tick, 40, nullptr);
+}
+#endif  // BOARD_HAS_MICROPHONE
+
+// ── Flashlight ───────────────────────────────────────────────────────────────
+// After the Apple Watch's: the whole round panel as a light, in three modes —
+// steady white, flashing white, steady red — chosen by swiping left / right
+// (page dots show for a moment after each change). The panel runs at full
+// brightness when it points away from you and dims to 35 % when it faces up
+// at you, as the watch's does when you turn your wrist back. Swipe down or
+// hold to turn it off.
+//
+// Opened from this menu (last row), or with a PWR triple-click (screen on or
+// off). From a dark screen, turning it off goes straight back to dark. A PWR
+// click while it is lit turns it off with the display, as the watch's side
+// button does. The user's brightness is restored on the way out.
+enum { FL_WHITE = 0, FL_FLASH, FL_RED, FL_MODES };
+static int         qs_fl_mode    = FL_WHITE;     // remembered for next time
+static lv_obj_t   *qs_fl_scr     = nullptr;
+static lv_obj_t   *qs_fl_dots[FL_MODES] = {};
+static lv_timer_t *qs_fl_timer   = nullptr;      // 50 ms: flash, tilt, dots
+static uint32_t    qs_fl_t0      = 0;            // flash phase origin
+static uint32_t    qs_fl_dots_ms = 0;            // dots visible until
+static bool        qs_fl_dim     = false;        // facing the user
+static int         qs_fl_pwm     = 255;          // current panel level
+#define FL_DIM_PWM      90                       // ~35 %
+#define FL_FLASH_PERIOD 500                      // ms, 120 ms on
+#define FL_FLASH_ON     120
+
+static lv_color_t qs_fl_colour(uint32_t now)
+{
+  switch (qs_fl_mode) {
+    case FL_RED:   return lv_color_make(255, 0, 0);
+    case FL_FLASH: return ((now - qs_fl_t0) % FL_FLASH_PERIOD) < FL_FLASH_ON
+                          ? lv_color_white() : lv_color_black();
+    default:       return lv_color_white();
+  }
+}
+
+static void qs_fl_show_dots()
+{
+  qs_fl_dots_ms = millis() + 1500;
+  for (int i = 0; i < FL_MODES; i++) {
+    if (!qs_fl_dots[i]) continue;
+    lv_obj_set_hidden(qs_fl_dots[i], false);
+    lv_obj_set_style_bg_color(qs_fl_dots[i],
+      i == qs_fl_mode ? lv_color_make(40, 40, 40) : lv_color_make(150, 150, 150), 0);
+  }
+}
+
+static void qs_fl_tick(lv_timer_t * /*t*/)
+{
+  if (!qs_fl_scr) return;
+  // PWR click turned the display off: the light is off too. Close it, so the
+  // next wake shows the home clock and the user's brightness is back.
+  if (BOARD_DISPLAY_IS_OFF()) { qs_close(); return; }
+  const uint32_t now = millis();
+  const lv_color_t c = qs_fl_colour(now);
+  if (!lv_color_eq(lv_obj_get_style_bg_color(qs_fl_scr, LV_PART_MAIN), c))
+    lv_obj_set_style_bg_color(qs_fl_scr, c, 0);
+  if (qs_fl_dots_ms && (int32_t)(now - qs_fl_dots_ms) >= 0) {
+    qs_fl_dots_ms = 0;
+    for (int i = 0; i < FL_MODES; i++) if (qs_fl_dots[i]) lv_obj_set_hidden(qs_fl_dots[i], true);
+  }
+  // Tilt: dim while the screen faces up at you, full when turned away. The
+  // hysteresis keeps it from flickering around the threshold.
+  if (imuReady) {
+    imu.update();
+    imu.getAccel(&accelData); BOARD_IMU_REMAP(accelData);
+    const float z = accelData.accelZ;
+    if (!qs_fl_dim && z > 0.75f)      qs_fl_dim = true;
+    else if (qs_fl_dim && z < 0.55f)  qs_fl_dim = false;
+  }
+  const int target = qs_fl_dim ? FL_DIM_PWM : 255;
+  if (qs_fl_pwm != target) {                           // ease, ~0.3 s end to end
+    qs_fl_pwm = (qs_fl_pwm < target) ? min(target, qs_fl_pwm + 40)
+                                     : max(target, qs_fl_pwm - 40);
+    BOARD_SET_BACKLIGHT((uint8_t)qs_fl_pwm);
+  }
+}
+
+static void qs_fl_gesture_cb(lv_event_t * /*e*/)
+{
+  const lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_active());
+  if (dir == LV_DIR_LEFT)       qs_fl_mode = (qs_fl_mode + 1) % FL_MODES;
+  else if (dir == LV_DIR_RIGHT) qs_fl_mode = (qs_fl_mode + FL_MODES - 1) % FL_MODES;
+  else if (dir == LV_DIR_BOTTOM) {                 // swipe down: off
+    lv_indev_wait_release(lv_indev_active());
+    lv_async_call(qs_async_back, nullptr);
+    return;
+  } else return;
+  qs_fl_t0 = millis();                             // a fresh flash cycle starts lit
+  qs_fl_show_dots();
+  qs_fl_tick(nullptr);
+}
+
+static void qs_flashlight_stop()
+{
+  if (!qs_fl_on) return;
+  if (qs_fl_timer) { lv_timer_delete(qs_fl_timer); qs_fl_timer = nullptr; }
+  qs_fl_scr = nullptr;
+  for (int i = 0; i < FL_MODES; i++) qs_fl_dots[i] = nullptr;
+  qs_fl_on = false;
+  brightness_override = false;
+  set_brightness(brightnessPercent);               // the user's level back
+}
+
+static void qs_flashlight_start(bool from_dark)
+{
+  lv_obj_t *scr = qs_new_screen();
+  qs_fl_on        = true;
+  qs_fl_from_dark = from_dark;
+  qs_fl_scr       = scr;
+  qs_fl_t0        = millis();
+  qs_fl_dim       = false;
+  qs_fl_pwm       = 255;
+  brightness_override = true;                      // the 19:00 dimming must not dim the light
+  BOARD_SET_BACKLIGHT(255);
+  // GESTURE_BUBBLE off, or LVGL hands the swipe to the screen beneath and
+  // this callback never sees it (same as the jiggler's overlay)
+  lv_obj_set_gesture_bubble(scr, false);
+  lv_obj_add_event_cb(scr, qs_fl_gesture_cb, LV_EVENT_GESTURE, nullptr);
+
+  // page dots for the three modes, low on the panel
+  for (int i = 0; i < FL_MODES; i++) {
+    lv_obj_t *d = lv_obj_create(scr);
+    lv_obj_set_size(d, 14, 14);
+    lv_obj_align(d, LV_ALIGN_BOTTOM_MID, (i - 1) * 26, -40);
+    lv_obj_set_style_radius(d, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_border_width(d, 0, 0);
+    lv_obj_set_clickable(d, false);
+    qs_fl_dots[i] = d;
+  }
+  qs_fl_show_dots();
+  qs_fl_tick(nullptr);
+  qs_fl_timer = lv_timer_create(qs_fl_tick, 50, nullptr);
+}
+
+static void qs_flashlight_open() { qs_flashlight_start(false); }
+
+// ── Shortcuts ────────────────────────────────────────────────────────────────
+// Button shortcuts: PWR double / triple click, separately for a dark and a lit
+// display; BOOT double / triple click (display on); and a PWR click while BOOT
+// is held. Each slot runs one of SC_LABELS[]; config.ini [shortcuts] stores
+// them by SC_KEYS[] and this menu edits them. Unassigned PWR multi-clicks act
+// as a single click; unassigned BOOT clicks go home, and BOOT only waits for a
+// second click while one of its slots is in use.
+//
+// Quiet actions (timer, alarm, sounds, WiFi) leave the display as it is and
+// answer with a tone: rising = on / started, falling = off / stopped, low =
+// nothing to do. Glances light a dark display for a few seconds and put it
+// back to dark unless you touch it meanwhile.
+struct ScSlot { const char *key; const char *label; uint8_t *val; };
+static const ScSlot SC_SLOTS[] = {
+  { "pwr2_dark", "PWR x2  (screen off)", &cfg.sc_pwr2_dark },
+  { "pwr3_dark", "PWR x3  (screen off)", &cfg.sc_pwr3_dark },
+  { "pwr2_on",   "PWR x2  (screen on)",  &cfg.sc_pwr2_on   },
+  { "pwr3_on",   "PWR x3  (screen on)",  &cfg.sc_pwr3_on   },
+  { "boot2",     "BOOT x2",              &cfg.sc_boot2     },
+  { "boot3",     "BOOT x3",              &cfg.sc_boot3     },
+  { "boot_pwr",  "hold BOOT + PWR",      &cfg.sc_combo     },
+};
+static const int SC_SLOT_COUNT = sizeof(SC_SLOTS) / sizeof(SC_SLOTS[0]);
+static int sc_slot_sel = 0;                  // slot being edited
+
+// Feedback, independent of the "sounds" setting (it is how a dark-screen
+// shortcut says what it did): 0 = on, 1 = off, 2 = nothing to do
+static void sc_feedback(int kind)
+{
+  static const Note ON[]  = { {880, 60}, {1320, 90} };
+  static const Note OFF[] = { {1320, 60}, {880, 90} };
+  static const Note NO[]  = { {330, 160} };
+  tune_stop();
+  tune_notes = kind == 0 ? ON : kind == 1 ? OFF : NO;
+  tune_total = kind == 2 ? 1 : 2;
+  tune_step  = 0;
+  tune_timer = lv_timer_create(tune_tick_cb, 1, nullptr);
+  lv_timer_set_repeat_count(tune_timer, -1);
+}
+
+// Glance: back to dark after `ms` unless the screen was touched meanwhile
+static lv_timer_t *sc_glance_timer = nullptr;
+static void sc_glance_arm(uint32_t ms)
+{
+  if (sc_glance_timer) lv_timer_delete(sc_glance_timer);
+  sc_glance_timer = lv_timer_create([](lv_timer_t *t) {
+    const uint32_t ms = (uint32_t)(uintptr_t)lv_timer_get_user_data(t);
+    sc_glance_timer = nullptr;
+    lv_timer_delete(t);
+    if (BOARD_DISPLAY_IS_OFF()) return;
+    if (lv_display_get_inactive_time(nullptr) + 200 < ms) return;   // touched: stays on
+    go_home();
+    BOARD_DISPLAY_OFF();
+  }, ms, (void *)(uintptr_t)ms);
+}
+
+static void sc_wake_home()
+{
+  if (sc_glance_timer) { lv_timer_delete(sc_glance_timer); sc_glance_timer = nullptr; }
+  BOARD_DISPLAY_WAKE();
+  go_home();
+}
+
+// Open one app straight from the button: no math gate, hold-to-exit goes home
+static void sc_open_app(int idx)
+{
+  sc_wake_home();
+  show_apps();
+  if (!apps_cont) return;
+  apps_idx     = idx;
+  apps_from_sc = true;
+  app_screen_start();
+}
+
+static void sc_run(uint8_t act, bool dark)
+{
+  Serial.printf("[SHORTCUT] %s (%s)\n", SC_KEYS[act < SC_COUNT ? act : 0], dark ? "dark" : "lit");
+  switch (act) {
+    case SC_GLANCE:
+      if (dark) { sc_wake_home(); sc_glance_arm(5000); } else go_home();
+      break;
+    case SC_ANALOG:
+      sc_wake_home(); show_analog_clock();
+      if (dark) sc_glance_arm(8000);
+      break;
+    case SC_BATTERY:
+      sc_wake_home(); show_battery_screen();
+      if (dark) sc_glance_arm(6000);
+      break;
+    case SC_TIMER:
+      if (timer_running) { timer_stop(); sc_feedback(1); }
+      else {
+        timer_start_countdown();
+        sc_feedback(timer_running ? 0 : 2);       // no duration set: nothing started
+      }
+      break;
+    case SC_STOPWATCH: sc_wake_home(); qs_stopwatch_open(); break;
+    case SC_ALARM:
+      cfg.alarm_enabled = !cfg.alarm_enabled;
+      save_config();
+      update_home_bell();
+      sc_feedback(cfg.alarm_enabled ? 0 : 1);
+      break;
+    case SC_MUTE:                                  // apps / game / menu sounds; alarms still ring
+      cfg.menu_sounds = !cfg.menu_sounds;
+      save_config();
+      sc_feedback(cfg.menu_sounds ? 0 : 1);
+      break;
+    case SC_WIFI: {
+      static uint8_t prev = WCFG_WIFI;             // the mode to come back to
+      if (cfg.wifi_mode != WCFG_OFF) { prev = cfg.wifi_mode; cfg.wifi_mode = WCFG_OFF; }
+      else cfg.wifi_mode = prev;
+      apply_wifi_state();
+      save_config();
+      sc_feedback(cfg.wifi_mode == WCFG_OFF ? 1 : 0);
+      break;
+    }
+    case SC_SLEEP:                                 // the usual 5 s, cancellable popup
+      sc_wake_home(); show_battery_screen();
+      if (overlay_cont) show_shutdown_popup();
+      break;
+    case SC_FLASHLIGHT:
+      if (qs_fl_on) {                              // lit already: the shortcut turns it off
+        const bool back_dark = qs_fl_from_dark;
+        go_home();
+        if (back_dark) BOARD_DISPLAY_OFF();
+      } else {
+        sc_wake_home();
+        qs_flashlight_start(dark);
+      }
+      break;
+    case SC_METRONOME:
+      sc_open_app(3);
+      if (apps_cont && !metro_running) metro_start();   // ticking at the last BPM
+      break;
+    case SC_TUNER:
+#if BOARD_HAS_MICROPHONE
+      sc_wake_home(); qs_tuner_open();
+#endif
+      break;
+    case SC_VOLUME: sc_wake_home(); qs_volume_open(); break;
+    case SC_DICE:   sc_open_app(1); break;
+    case SC_COIN:   sc_open_app(2); break;
+    case SC_BINGO:  sc_open_app(7); break;
+    case SC_SMILE:  sc_wake_home(); home_open_smile(); break;
+    case SC_MACRO:
+#if BOARD_HAS_USB_HID
+      sc_wake_home();
+      show_usb_carousel();
+      if (!usb_modal_cont) break;
+      open_macropad_list();
+      if (cfg.sc_macro[0]) {                       // a named script: straight to its countdown
+        for (int i = 0; i < scripts_n; i++) {
+          if (strcmp(scripts_list[i].name, cfg.sc_macro) != 0) continue;
+          macro_idx = i;
+          macro_list_build();
+          if (cfg.usb_persona == USB_SERIAL_ONLY) { macro_show_no_hid(); break; }
+          strncpy(macro_play_name, scripts_list[i].name, SCRIPT_NAME_MAX - 1);
+          macro_play_name[SCRIPT_NAME_MAX - 1] = '\0';
+          macro_show_countdown();
+          break;
+        }
+      }
+#endif
+      break;
+    default: break;
+  }
+}
+
+// ── Shortcuts menu: slots, then an action picker ────────────────────────────
+// Both are the scrolling, centre-snapping list of the Settings menu. Rows show
+// a small grey heading over a white value.
+static lv_obj_t *sc_list(lv_obj_t *scr, int rows, int row_h)
+{
+  lv_obj_t *lst = lv_obj_create(scr);
+  lv_obj_set_size(lst, DISP_H_RES, DISP_V_RES);
+  lv_obj_set_pos(lst, 0, 0);
+  lv_obj_set_style_bg_opa(lst, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(lst, 0, 0);
+  lv_obj_set_style_radius(lst, 0, 0);
+  lv_obj_set_style_pad_hor(lst, 0, 0);
+  lv_obj_set_style_pad_ver(lst, DISP_V_RES / 2 - row_h / 2, 0);
+  lv_obj_set_style_pad_row(lst, 12, 0);
+  lv_obj_set_flex_flow(lst, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_flex_align(lst, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_scroll_dir(lst, LV_DIR_VER);
+  lv_obj_set_scroll_snap_y(lst, LV_SCROLL_SNAP_CENTER);
+  lv_obj_set_scrollbar_mode(lst, LV_SCROLLBAR_MODE_OFF);
+  lv_obj_add_event_cb(lst, qs_back_longpress_cb, LV_EVENT_LONG_PRESSED, nullptr);
+  (void)rows;
+  return lst;
+}
+
+static lv_obj_t *sc_row(lv_obj_t *lst, int w, int h, const char *head, const char *val,
+                        bool hl, lv_event_cb_t cb, int idx)
+{
+  lv_obj_t *row = lv_obj_create(lst);
+  lv_obj_set_size(row, w, h);
+  lv_obj_set_style_bg_color(row, hl ? lv_color_make(20, 90, 50) : lv_color_make(30, 38, 72), 0);
+  lv_obj_set_style_bg_color(row, lv_color_make(60, 80, 140), LV_STATE_PRESSED);
+  lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
+  lv_obj_set_style_border_width(row, 0, 0);
+  lv_obj_set_style_radius(row, h / 2, 0);
+  lv_obj_set_style_pad_all(row, 0, 0);
+  lv_obj_set_scrollable(row, false);
+  lv_obj_add_event_cb(row, cb, LV_EVENT_CLICKED, (void *)(intptr_t)idx);
+  lv_obj_add_event_cb(row, qs_back_longpress_cb, LV_EVENT_LONG_PRESSED, nullptr);
+  if (head) {
+    lv_obj_t *t = lv_label_create(row);
+    lv_label_set_text(t, head);
+    lv_obj_set_style_text_font(t, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(t, lv_color_make(150, 160, 200), 0);
+    lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 8);
+  }
+  lv_obj_t *v = lv_label_create(row);
+  lv_label_set_text(v, val);
+  lv_obj_set_style_text_font(v, &lv_font_montserrat_24, 0);
+  lv_obj_set_style_text_color(v, lv_color_white(), 0);
+  if (head) lv_obj_align(v, LV_ALIGN_BOTTOM_MID, 0, -8); else lv_obj_center(v);
+  return row;
+}
+
+static void sc_pick_cb(lv_event_t *e);
+static void sc_picker_open();
+
+static void sc_slot_cb(lv_event_t *e)
+{
+  sc_slot_sel = (int)(intptr_t)lv_event_get_user_data(e);
+  lv_async_call([](void *) { sc_picker_open(); }, nullptr);
+}
+
+static void qs_shortcuts_open()
+{
+  lv_obj_t *scr = qs_new_screen();
+  sc_level = 1;
+  const int W = 330, H = 76;
+  lv_obj_t *lst = sc_list(scr, SC_SLOT_COUNT, H);
+  for (int i = 0; i < SC_SLOT_COUNT; i++)
+    sc_row(lst, W, H, SC_SLOTS[i].label, SC_LABELS[*SC_SLOTS[i].val], false, sc_slot_cb, i);
+  lv_obj_update_layout(lst);
+  lv_obj_scroll_to_y(lst, sc_slot_sel * (H + 12), LV_ANIM_OFF);
+
+  lv_obj_t *title = lv_label_create(scr);
+  lv_label_set_text(title, LV_SYMBOL_KEYBOARD "  Shortcuts");
+  lv_obj_set_style_text_color(title, lv_color_make(180, 180, 220), 0);
+  lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 40);
+  qs_hint(scr, "tap to change    hold = back");
+}
+
+static void sc_picker_open()
+{
+  lv_obj_t *scr = qs_new_screen();
+  sc_level = 2;
+  const int W = 300, H = 56;
+  const uint8_t cur = *SC_SLOTS[sc_slot_sel].val;
+  lv_obj_t *lst = sc_list(scr, SC_COUNT, H);
+  for (int i = 0; i < SC_COUNT; i++)
+    sc_row(lst, W, H, nullptr, SC_LABELS[i], i == cur, sc_pick_cb, i);
+  lv_obj_update_layout(lst);
+  lv_obj_scroll_to_y(lst, cur * (H + 12), LV_ANIM_OFF);
+
+  lv_obj_t *title = lv_label_create(scr);
+  lv_label_set_text(title, SC_SLOTS[sc_slot_sel].label);
+  lv_obj_set_style_text_color(title, lv_color_make(180, 180, 220), 0);
+  lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 40);
+  qs_hint(scr, "tap to choose    hold = back");
+}
+
+static void sc_pick_cb(lv_event_t *e)
+{
+  const int a = (int)(intptr_t)lv_event_get_user_data(e);
+  if (a < 0 || a >= SC_COUNT) return;
+  *SC_SLOTS[sc_slot_sel].val = (uint8_t)a;
+  BOARD_BOOT_MULTI_ENABLE(cfg.sc_boot2 != SC_NONE || cfg.sc_boot3 != SC_NONE);
+  save_config();
+  Serial.printf("[SHORTCUT] %s = %s\n", SC_SLOTS[sc_slot_sel].key, SC_KEYS[a]);
+  lv_async_call([](void *) { qs_shortcuts_open(); }, nullptr);
+}
+
+// ── Stopwatch ────────────────────────────────────────────────────────────────
+//
+//                    ▶  Stopwatch
+//         ╭──── seconds sweep (one turn a minute) ────╮
+//                    01:23 .45
+//              ( Lap )        ( Start )               Lap while running,
+//               Lap 3   0:12.40                       Reset while stopped
+//               Lap 2   0:11.95
+//          PWR = start / stop     hold = back
+//
+// While this screen is open PWR belongs to it: each click starts or stops the
+// watch at once (no 0.4 s multi-click wait — the click is timestamped in the
+// driver when it is seen), and the display cannot be switched off. Leave the
+// screen (hold, or BOOT) and PWR is the display button again. The watch keeps
+// running in the background and is still going when you come back; it does
+// not survive a reboot or a power-off.
+#define SW_LAPS_MAX 99
+static bool       sw_running  = false;
+static int64_t    sw_start_us = 0;            // when the current run began
+static int64_t    sw_accum_us = 0;            // earlier runs, summed
+static uint32_t   sw_laps[SW_LAPS_MAX];       // lap durations, ms
+static int        sw_lap_n    = 0;
+static int64_t    sw_lap_mark = 0;            // elapsed at the last lap, us
+static lv_obj_t  *sw_main = nullptr, *sw_cs = nullptr, *sw_arc = nullptr;
+static lv_obj_t  *sw_go_lbl = nullptr, *sw_go_btn = nullptr, *sw_lap_lbl = nullptr;
+static lv_obj_t  *sw_laps_lbl = nullptr;
+static lv_timer_t *sw_timer = nullptr;
+
+static int64_t sw_elapsed_us(int64_t now)
+{
+  return sw_accum_us + (sw_running ? now - sw_start_us : 0);
+}
+
+static void sw_refresh_buttons()
+{
+  if (!sw_go_lbl) return;
+  lv_label_set_text(sw_go_lbl, sw_running ? "Stop" : "Start");
+  lv_obj_set_style_bg_color(sw_go_btn,
+    sw_running ? lv_color_make(150, 40, 40) : lv_color_make(20, 110, 50), 0);
+  lv_label_set_text(sw_lap_lbl, (sw_running || sw_elapsed_us(esp_timer_get_time()) == 0) ? "Lap" : "Reset");
+}
+
+static void sw_refresh_laps()
+{
+  if (!sw_laps_lbl) return;
+  char buf[96]; int n = 0; buf[0] = '\0';
+  for (int i = sw_lap_n - 1; i >= 0 && i >= sw_lap_n - 3; i--) {
+    const uint32_t ms = sw_laps[i];
+    n += snprintf(buf + n, sizeof(buf) - n, "%sLap %d   %u:%02u.%02u",
+                  n ? "\n" : "", i + 1, (unsigned)(ms / 60000),
+                  (unsigned)(ms / 1000 % 60), (unsigned)(ms / 10 % 100));
+  }
+  lv_label_set_text(sw_laps_lbl, buf);
+}
+
+static void sw_tick(lv_timer_t * /*t*/)
+{
+  if (!sw_main) return;
+  const int64_t e = sw_elapsed_us(esp_timer_get_time());
+  const uint32_t ms = (uint32_t)(e / 1000);
+  const uint32_t h = ms / 3600000, m = ms / 60000 % 60, sec = ms / 1000 % 60;
+  if (h) lv_label_set_text_fmt(sw_main, "%u:%02u:%02u", (unsigned)h, (unsigned)m, (unsigned)sec);
+  else   lv_label_set_text_fmt(sw_main, "%02u:%02u", (unsigned)m, (unsigned)sec);
+  lv_label_set_text_fmt(sw_cs, ".%02u", (unsigned)(ms / 10 % 100));
+  lv_obj_align_to(sw_cs, sw_main, LV_ALIGN_OUT_RIGHT_BOTTOM, 4, -8);
+  lv_arc_set_value(sw_arc, (int)(ms % 60000 / 100));    // 0..599, a turn a minute
+}
+
+static void sw_start_stop(int64_t t_us)
+{
+  if (sw_running) { sw_accum_us += t_us - sw_start_us; sw_running = false; sc_feedback(1); }
+  else            { sw_start_us = t_us;                sw_running = true;  sc_feedback(0); }
+  sw_refresh_buttons();
+  sw_tick(nullptr);
+}
+
+static void sw_lap_reset()
+{
+  const int64_t now = esp_timer_get_time();
+  if (sw_running) {
+    const int64_t e = sw_elapsed_us(now);
+    if (sw_lap_n < SW_LAPS_MAX) sw_laps[sw_lap_n++] = (uint32_t)((e - sw_lap_mark) / 1000);
+    sw_lap_mark = e;
+  } else {
+    sw_accum_us = 0; sw_lap_n = 0; sw_lap_mark = 0;
+  }
+  sw_refresh_laps();
+  sw_refresh_buttons();
+  sw_tick(nullptr);
+}
+
+static void sw_pwr_click(int64_t t_us)
+{
+  if (!qs_sw_on) return;          // only claimed while the screen is open
+  sw_start_stop(t_us);
+}
+
+static void sw_ui_close()
+{
+  if (!qs_sw_on) return;
+  if (sw_timer) { lv_timer_delete(sw_timer); sw_timer = nullptr; }
+  BOARD_PWR_CAPTURE(false);
+  qs_sw_on = false;
+  sw_main = sw_cs = sw_arc = sw_go_lbl = sw_go_btn = sw_lap_lbl = sw_laps_lbl = nullptr;
+}
+
+static lv_obj_t *sw_button(lv_obj_t *scr, int x, const char *txt, lv_event_cb_t cb, lv_obj_t **lbl)
+{
+  lv_obj_t *b = lv_obj_create(scr);
+  lv_obj_set_size(b, 124, 56);
+  lv_obj_align(b, LV_ALIGN_CENTER, x, 46);
+  lv_obj_set_style_radius(b, 28, 0);
+  lv_obj_set_style_border_width(b, 0, 0);
+  lv_obj_set_style_bg_color(b, lv_color_make(40, 44, 60), 0);
+  lv_obj_set_style_bg_color(b, lv_color_make(70, 80, 120), LV_STATE_PRESSED);
+  lv_obj_set_scrollable(b, false);
+  lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, nullptr);
+  lv_obj_add_event_cb(b, qs_back_longpress_cb, LV_EVENT_LONG_PRESSED, nullptr);
+  *lbl = lv_label_create(b);
+  lv_label_set_text(*lbl, txt);
+  lv_obj_set_style_text_color(*lbl, lv_color_white(), 0);
+  lv_obj_center(*lbl);
+  return b;
+}
+
+static void qs_stopwatch_open()
+{
+  lv_obj_t *scr = qs_new_screen();
+  qs_sw_on = true;
+  BOARD_PWR_CAPTURE(true);
+
+  sw_arc = lv_arc_create(scr);
+  lv_obj_set_size(sw_arc, 440, 440);
+  lv_obj_center(sw_arc);
+  lv_obj_set_clickable(sw_arc, false);
+  lv_arc_set_rotation(sw_arc, 270);              // 0 at the top
+  lv_arc_set_bg_angles(sw_arc, 0, 360);
+  lv_arc_set_range(sw_arc, 0, 599);
+  lv_obj_set_style_arc_width(sw_arc, 10, LV_PART_MAIN);
+  lv_obj_set_style_arc_color(sw_arc, lv_color_make(24, 30, 44), LV_PART_MAIN);
+  lv_obj_set_style_arc_width(sw_arc, 10, LV_PART_INDICATOR);
+  lv_obj_set_style_arc_color(sw_arc, lv_color_make(255, 170, 60), LV_PART_INDICATOR);
+  lv_obj_set_style_bg_opa(sw_arc, LV_OPA_TRANSP, LV_PART_KNOB);
+
+  lv_obj_t *title = lv_label_create(scr);
+  lv_label_set_text(title, LV_SYMBOL_PLAY "  Stopwatch");
+  lv_obj_set_style_text_color(title, lv_color_make(180, 180, 220), 0);
+  lv_obj_align(title, LV_ALIGN_CENTER, 0, -140);
+
+  sw_main = lv_label_create(scr);
+  lv_obj_set_style_text_font(sw_main, &montserrat_64, 0);   // digits and ':'
+  lv_obj_set_style_text_color(sw_main, lv_color_white(), 0);
+  lv_obj_align(sw_main, LV_ALIGN_CENTER, -22, -50);
+  sw_cs = lv_label_create(scr);
+  lv_obj_set_style_text_font(sw_cs, &lv_font_montserrat_48, 0);
+  lv_obj_set_style_text_color(sw_cs, lv_color_make(255, 170, 60), 0);
+
+  lv_obj_t *lap_btn = sw_button(scr, -72, "Lap", [](lv_event_t *) { sw_lap_reset(); }, &sw_lap_lbl);
+  (void)lap_btn;
+  sw_go_btn = sw_button(scr, 72, "Start",
+                        [](lv_event_t *) { sw_start_stop(esp_timer_get_time()); }, &sw_go_lbl);
+
+  sw_laps_lbl = lv_label_create(scr);
+  lv_obj_set_style_text_font(sw_laps_lbl, &lv_font_montserrat_16, 0);
+  lv_obj_set_style_text_color(sw_laps_lbl, lv_color_make(160, 160, 180), 0);
+  lv_obj_set_style_text_align(sw_laps_lbl, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_align(sw_laps_lbl, LV_ALIGN_TOP_MID, 0, 233 + 84);
+
+  qs_hint(scr, "PWR = start / stop    hold = back");
+
+  sw_refresh_buttons();
+  sw_refresh_laps();
+  sw_tick(nullptr);
+  sw_timer = lv_timer_create(sw_tick, 33, nullptr);
+}
+
+// ── Volume dial ──────────────────────────────────────────────────────────────
+static void qs_beep_off_cb(lv_timer_t *t)
+{
+  lv_timer_delete(t); qs_beep_timer = nullptr;
+  BOARD_BUZZER_WRITE(0);
+  BOARD_BUZZER_FREQ(2000);   // the alarm's frequency, as menu_tone() leaves it
+}
+
+// A 40 ms tick at the new level so the dial can be set by ear. Non-blocking,
+// and silent while an alarm/timer pattern owns the speaker.
+static void qs_beep()
+{
+  if (buzzer_timer) return;
+  if (qs_beep_timer) lv_timer_delete(qs_beep_timer);
+  BOARD_BUZZER_FREQ(1200);
+  BOARD_BUZZER_WRITE(128);
+  qs_beep_timer = lv_timer_create(qs_beep_off_cb, 40, nullptr);
+  lv_timer_set_repeat_count(qs_beep_timer, 1);
+}
+
+static void qs_volume_show(int v)
+{
+  if (qs_vol_lbl)  lv_label_set_text_fmt(qs_vol_lbl, "%d%%", v);
+  if (qs_vol_icon) lv_label_set_text(qs_vol_icon,
+                     v == 0 ? LV_SYMBOL_MUTE : v < 50 ? LV_SYMBOL_VOLUME_MID
+                                                      : LV_SYMBOL_VOLUME_MAX);
+}
+
+static void qs_dial_cb(lv_event_t *e)
+{
+  lv_obj_t *arc = lv_event_get_target_obj(e);
+  const int v = lv_arc_get_value(arc);
+  switch (lv_event_get_code(e)) {
+    case LV_EVENT_VALUE_CHANGED: {
+      cfg.audio_volume = v;
+      BOARD_VOLUME_SET(v);
+      qs_volume_show(v);
+      static int last_tick = -1;              // one tick per 5 % step
+      if (v / 5 != last_tick) { last_tick = v / 5; if (v) qs_beep(); }
+      break;
+    }
+    case LV_EVENT_RELEASED:
+      if (cfg.audio_volume != qs_vol_saved) {   // one flash write per turn
+        qs_vol_saved = cfg.audio_volume;
+        save_config();
+        Serial.printf("[QS] Volume -> %d%% (saved)\n", cfg.audio_volume);
+      }
+      break;
+    default: break;
+  }
+}
+
+static void qs_volume_open()
+{
+  lv_obj_t *scr = qs_new_screen();
+  qs_vol_saved = cfg.audio_volume;
+
+  // The dial: a 270-degree ring with the gap at the bottom, 0 at lower-left,
+  // 100 at lower-right — clockwise is louder. Only the ring itself takes
+  // touches, so a hold anywhere else (centre, labels, outer rim) reaches
+  // qs_cont's long-press and goes back to the menu. That needs ADV_HITTEST:
+  // lv_arc only answers LV_EVENT_HIT_TEST with its ring geometry when the
+  // flag is set, and without it the whole 430x430 box — centre included —
+  // belongs to the arc, which swallowed the long-press.
+  lv_obj_t *arc = lv_arc_create(scr);
+  lv_obj_set_adv_hittest(arc, true);
+  lv_obj_set_size(arc, 430, 430);
+  lv_obj_center(arc);
+  lv_arc_set_bg_angles(arc, 135, 45);
+  lv_arc_set_range(arc, 0, 100);
+  lv_arc_set_value(arc, cfg.audio_volume);
+  lv_obj_set_style_arc_width(arc, 30, LV_PART_MAIN);
+  lv_obj_set_style_arc_color(arc, lv_color_make(36, 40, 64), LV_PART_MAIN);
+  lv_obj_set_style_arc_width(arc, 30, LV_PART_INDICATOR);
+  lv_obj_set_style_arc_color(arc, lv_color_make(80, 180, 255), LV_PART_INDICATOR);
+  lv_obj_set_style_bg_color(arc, lv_color_white(), LV_PART_KNOB);
+  lv_obj_set_style_pad_all(arc, 8, LV_PART_KNOB);
+  lv_obj_add_event_cb(arc, qs_dial_cb, LV_EVENT_VALUE_CHANGED, nullptr);
+  lv_obj_add_event_cb(arc, qs_dial_cb, LV_EVENT_RELEASED, nullptr);
+
+  qs_vol_icon = lv_label_create(scr);
+  lv_obj_set_style_text_font(qs_vol_icon, &lv_font_montserrat_48, 0);
+  lv_obj_set_style_text_color(qs_vol_icon, lv_color_make(80, 180, 255), 0);
+  lv_obj_align(qs_vol_icon, LV_ALIGN_CENTER, 0, -70);
+
+  qs_vol_lbl = lv_label_create(scr);
+  lv_obj_set_style_text_font(qs_vol_lbl, &lv_font_montserrat_48, 0);
+  lv_obj_align(qs_vol_lbl, LV_ALIGN_CENTER, 0, 0);
+
+  lv_obj_t *cap = lv_label_create(scr);
+  lv_label_set_text(cap, "Volume");
+  lv_obj_set_style_text_color(cap, lv_color_make(160, 160, 180), 0);
+  lv_obj_align(cap, LV_ALIGN_CENTER, 0, 52);
+
+  lv_obj_t *h = lv_label_create(scr);
+  lv_label_set_text(h, "turn the ring  -  hold to go back");
+  lv_obj_set_style_text_font(h, &lv_font_montserrat_16, 0);
+  lv_obj_set_style_text_color(h, lv_color_make(100, 100, 120), 0);
+  lv_obj_align(h, LV_ALIGN_CENTER, 0, 110);
+
+  qs_volume_show(cfg.audio_volume);
+}
+#endif  // BOARD_HAS_QUICK_SETTINGS
 
 static void home_screen_init(void)
 {
-  lv_obj_t *scr = lv_scr_act();
-  lv_obj_set_style_bg_color(scr, lv_color_make(8, 8, 16), 0);
+  lv_obj_t *scr = lv_screen_active();   // the real screen — see clock_face_show()
+  // Near-black navy on the backlit LCDs. On the AMOLED every non-black pixel
+  // emits light (and draws current), so the background is true black there:
+  // only the digits, bell and timer text light up.
+  lv_obj_set_style_bg_color(scr, RUI(lv_color_make(8, 8, 16), lv_color_black()), 0);
   lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
   lv_obj_set_scrollable(scr, false);
 
@@ -14870,10 +18241,10 @@ static void home_screen_init(void)
   lv_timer_set_repeat_count(splash, 1);
 
   // ── Invisible 4-zone touch overlay ───────────────────────────────────────
-  // Landscape 320×172. Each quadrant = 160×86 px — half the application frame
-  // each way, so the zones follow UI_H_RES/UI_V_RES if the frame ever changes.
-  const int16_t ZONE_W = UI_H_RES / 2;
-  const int16_t ZONE_H = UI_V_RES / 2;
+  // Landscape 320×172: each quadrant = 160×86 px. Round 466×466: 233×233 —
+  // the four quarters of the circle. Half the display each way either way.
+  const int16_t ZONE_W = DISP_H_RES / 2;
+  const int16_t ZONE_H = DISP_V_RES / 2;
   const struct { int16_t x; int16_t y; lv_event_cb_t cb; } zones[4] = {
     {      0,      0, zone_ul_cb },   // upper-left  → smile GIF
     { ZONE_W,      0, zone_ur_cb },   // upper-right → analog clock
@@ -14886,7 +18257,7 @@ static void home_screen_init(void)
     // Swallow the CLICKED that would fire on finger-lift after long press.
     // Without this the zone's CLICKED callback (show_gif / show_battery)
     // fires immediately after the alarm screen opens.
-    lv_indev_wait_release(lv_indev_get_act());
+    lv_indev_wait_release(lv_indev_active());
     show_carousel();
   };
 
@@ -14900,11 +18271,52 @@ static void home_screen_init(void)
     lv_obj_set_style_radius(z, 0, 0);
     lv_obj_set_style_shadow_width(z, 0, 0);
     lv_obj_set_scrollable(z, false);
+#if BOARD_POCKET_TOUCH
+    // Pocket-safe: a tap or a brush against the glass does nothing on the home
+    // clock. Each quarter opens its screen on a hold instead, and the settings
+    // carousel that a hold used to open lives in the BOOT long-press menu.
+    // The zone callbacks act on HOME_ZONE_EVENT (LONG_PRESSED here) and call
+    // home_zone_hold_done(), so the lift does not also land on the screen
+    // that just opened.
+    lv_obj_add_event_cb(z, zones[i].cb, LV_EVENT_LONG_PRESSED, nullptr);
+    (void)home_longpress;
+#else
     lv_obj_add_event_cb(z, zones[i].cb, LV_EVENT_CLICKED, nullptr);
     lv_obj_add_event_cb(z, home_longpress, LV_EVENT_LONG_PRESSED, nullptr);
+#endif
   }
 
   // ── Background timers ─────────────────────────────────────────────────────
+#if BOARD_HAS_DISPLAY_BUTTON
+  // PWR: short = display on/off (handled in the driver), long = power-off
+  // popup. BOOT: short = home, long = quick settings (board_amoled_drivers.h).
+  // 20 ms so a quick tap on BOOT is not missed; the PMIC is read every 100 ms.
+  lv_timer_create([](lv_timer_t *) {
+    const uint8_t ev = BOARD_DISPLAY_BUTTON_POLL();
+    if (ev & BOARD_BTN_POWER_LONG) power_button_longpress();
+    if (ev & BOARD_BTN_POWER_UP)   power_button_released();   // after: a release in the same read cancels
+    if (ev & BOARD_BTN_HOME)       go_home();
+#if BOARD_HAS_QUICK_SETTINGS
+    if (ev & BOARD_BTN_SETTINGS) { go_home(); qs_menu_open_top(); }
+    // Button shortcuts ([shortcuts] in config.ini, Settings -> Shortcuts)
+    if (ev & BOARD_BTN_PWR_MULTI) {
+      const bool dark = BOARD_PWR_MULTI_DARK();
+      const uint8_t a = (BOARD_PWR_MULTI_N() >= 3)
+                          ? (dark ? cfg.sc_pwr3_dark : cfg.sc_pwr3_on)
+                          : (dark ? cfg.sc_pwr2_dark : cfg.sc_pwr2_on);
+      if (a == SC_NONE) {                         // unassigned: acts as one click
+        if (BOARD_DISPLAY_IS_OFF()) BOARD_DISPLAY_WAKE(); else BOARD_DISPLAY_OFF();
+      } else sc_run(a, dark);
+    }
+    if (ev & BOARD_BTN_BOOT_MULTI) {
+      const uint8_t a = (BOARD_BOOT_MULTI_N() >= 3) ? cfg.sc_boot3 : cfg.sc_boot2;
+      if (a == SC_NONE) go_home(); else sc_run(a, false);
+    }
+    if (ev & BOARD_BTN_COMBO) sc_run(cfg.sc_combo, BOARD_DISPLAY_IS_OFF());
+    if (ev & BOARD_BTN_PWR_CLICK) sw_pwr_click(BOARD_PWR_CLICK_US());   // stopwatch open
+#endif
+  }, 20, nullptr);
+#endif
   battery_timer = lv_timer_create(battery_timer_callback, 1000, nullptr);
   wifi_timer    = lv_timer_create(wifi_poll_cb, 1000, nullptr);
   // apply_wifi_state() ran in setup() before this timer existed — pause it now
@@ -15152,6 +18564,7 @@ void setup()
     seed_snake_config();        // append [snake] section if not yet present
     seed_tonequest_config();    // append [tonequest] section if not yet present
     seed_fighterjet_config();   // append [fighterjet] section if not yet present
+    seed_math_config();         // append [math] section if not yet present
 #if BOARD_HAS_JOYSTICK
     seed_joystick_config();     // append [joystick] section if not yet present
 #endif
@@ -15161,6 +18574,9 @@ void setup()
     // stale file cannot drag a freshly-synced RTC backwards.
     if (!boot_from_sleep) {
       restore_time_from_log();
+#if BOARD_HAS_PMIC
+      poweroff_time_restore();   // no card log on this board: last power-off time
+#endif
     } else {
       Serial.println("    [TIME] Wakeup from alarm: skipping file restore to keep RTC sync.");
     }
@@ -15198,19 +18614,21 @@ void setup()
   lv_log_register_print_cb(my_print);
 #endif
 
-  // The application frame, not the panel: identical on the LCD boards (the
-  // rotated panel is 320x172), and the centred viewport on the AMOLED.
+  // The legacy application frame: the whole rotated panel on the LCD boards,
+  // the centred 320x172 stage on the AMOLED.
   screenWidth  = UI_H_RES;
   screenHeight = UI_V_RES;
   // ── LVGL v9 display driver ───────────────────────────────────────────────
   // 20-line partial render buffer (40 on the AMOLED, see BOARD_LVGL_BUF_LINES).
   // GIFs are 160×86 so RAM is not a bottleneck.
-  uint32_t bufSize = screenWidth * BOARD_LVGL_BUF_LINES * sizeof(uint16_t);
+  uint32_t bufSize = DISP_H_RES * BOARD_LVGL_BUF_LINES * sizeof(uint16_t);
   uint8_t *disp_buf = (uint8_t *)heap_caps_malloc(bufSize, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   if (!disp_buf) disp_buf = (uint8_t *)heap_caps_malloc(bufSize, MALLOC_CAP_8BIT);
   if (!disp_buf) { Serial.println("LVGL buffer alloc failed!"); return; }
 
-  lv_display_t *disp = lv_display_create(screenWidth, screenHeight);
+  // The display is the whole panel: 320x172 on the LCDs, 466x466 on the AMOLED
+  // (where screenWidth/Height remain the 320x172 legacy stage).
+  lv_display_t *disp = lv_display_create(DISP_H_RES, DISP_V_RES);
   lv_display_set_flush_cb(disp, my_disp_flush);
   // LV_DISPLAY_RENDER_MODE_PARTIAL = buffer smaller than full screen (saves RAM)
   lv_display_set_buffers(disp, disp_buf, nullptr, bufSize, LV_DISPLAY_RENDER_MODE_PARTIAL);
@@ -15279,6 +18697,9 @@ void setup()
   // reason is captured — that is what tells a wrong password from a missing AP.
   Serial.println("[7b] Applying WiFi state from config...");
   WiFi.onEvent(wifi_event_cb, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+  WiFi.onEvent(wifi_ap_diag_cb, ARDUINO_EVENT_WIFI_AP_STACONNECTED);
+  WiFi.onEvent(wifi_ap_diag_cb, ARDUINO_EVENT_WIFI_AP_STAIPASSIGNED);
+  WiFi.onEvent(wifi_ap_diag_cb, ARDUINO_EVENT_WIFI_AP_STADISCONNECTED);
   apply_wifi_state();
   Serial.println("     Done.");
 
@@ -15294,7 +18715,7 @@ void setup()
 
     if (pct <= 10) {
       Serial.println("[BAT] Low battery — showing icon then sleeping.");
-      lv_obj_t *scr = lv_scr_act();
+      lv_obj_t *scr = lv_screen_active();
       lv_obj_set_style_bg_color(scr, lv_color_black(), 0);
       lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
 
@@ -15310,6 +18731,11 @@ void setup()
 
       BOARD_DISPLAY_SLEEP();   // blank backlight
       delay(100);
+#if BOARD_HAS_PMIC
+      // A real power-off protects a nearly flat cell; PWR turns it back on.
+      BOARD_PMIC_POWER_OFF();
+      delay(500);
+#endif
       // No wakeup source — device sleeps until RESET is pressed
       esp_deep_sleep_start();
       return;  // never reached

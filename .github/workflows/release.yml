@@ -172,6 +172,8 @@ jobs:
           lvgl-version: ${{ matrix.lvgl-version }}
           gfx-version: ${{ matrix.gfx-version }}
           fastimu-version: ${{ matrix.fastimu-version }}
+          extra-libraries: ${{ matrix.extra-libraries }}
+          build-flags: ${{ matrix.build-flags }}
           output-dir: build-out
 
       # The ESP32 core emits a single flashable image itself (the
@@ -183,6 +185,10 @@ jobs:
           LABEL: ${{ needs.version.outputs.label }}
           SKETCH: ${{ needs.version.outputs.sketch }}
           CHIP: ${{ matrix.chip }}
+          # File-name key. Defaults to the chip; a second board on the same chip
+          # (the AMOLED-1.75C is an esp32s3 too) sets "variant" in
+          # board-targets.json so the two image sets cannot collide.
+          VARIANT: ${{ matrix.variant || matrix.chip }}
           BOARD: ${{ matrix.name }}
         run: |
           set -euo pipefail
@@ -218,12 +224,12 @@ jobs:
             exit 1
           fi
 
-          head -c "$CUT" "$MERGED" > "dist/firmware-${LABEL}-${CHIP}-full.bin"
-          echo "full image: $(stat -c%s "dist/firmware-${LABEL}-${CHIP}-full.bin") bytes" \
+          head -c "$CUT" "$MERGED" > "dist/firmware-${LABEL}-${VARIANT}-full.bin"
+          echo "full image: $(stat -c%s "dist/firmware-${LABEL}-${VARIANT}-full.bin") bytes" \
                "(trimmed from $(stat -c%s "$MERGED"))"
 
-          cp "$APP"                    "dist/firmware-${LABEL}-${CHIP}-app.bin"
-          cp "build-out/${SKETCH}.elf" "dist/firmware-${LABEL}-${CHIP}.elf"
+          cp "$APP"                    "dist/firmware-${LABEL}-${VARIANT}-app.bin"
+          cp "build-out/${SKETCH}.elf" "dist/firmware-${LABEL}-${VARIANT}.elf"
 
           # Not a release asset — collected by `publish` for the notes. The
           # dist/meta prefix keeps it out of the firmware-* upload glob.
@@ -231,7 +237,7 @@ jobs:
           {
             echo "${BOARD} (${CHIP})"
             grep -E "of program storage space" compile.log || echo "no size data"
-          } > "dist/meta/size-${CHIP}.txt"
+          } > "dist/meta/size-${VARIANT}.txt"
 
           {
             echo "### ${BOARD}"
@@ -244,7 +250,7 @@ jobs:
       - name: Upload release assets
         uses: actions/upload-artifact@v7
         with:
-          name: release-${{ matrix.chip }}
+          name: release-${{ matrix.variant || matrix.chip }}
           path: dist/
           retention-days: 7
           if-no-files-found: error
@@ -329,6 +335,14 @@ jobs:
               echo "> [latest release](https://github.com/${GITHUB_REPOSITORY}/releases/latest)."
               echo ""
             fi
+            # Hand-written highlights for a version, when the repo carries them
+            # (.github/release-notes/<version>.md), go first.
+            if [ "$CHANNEL" != "edge" ] && [ -f ".github/release-notes/${VERSION}.md" ]; then
+              cat ".github/release-notes/${VERSION}.md"
+              echo ""
+              echo "---"
+              echo ""
+            fi
             echo "## Which file do I need?"
             echo ""
             echo "This release carries a separate binary set per board. The images are"
@@ -338,7 +352,7 @@ jobs:
             echo "| Board | Full image |"
             echo "|---|---|"
             jq -r --arg v "$LABEL" \
-              '.[] | "| \(.name) | `firmware-\($v)-\(.chip)-full.bin` |"' \
+              '.[] | "| \(.name) | `firmware-\($v)-\(.variant // .chip)-full.bin` |"' \
               .github/board-targets.json
             echo ""
             echo "Each \`-full.bin\` is a complete image — bootloader, partition table and"
@@ -376,7 +390,7 @@ jobs:
             echo ""
             echo "\`\`\`"
             jq -r --arg v "$LABEL" \
-              '.[] | "esptool --chip \(.chip) write-flash 0x0 firmware-\($v)-\(.chip)-full.bin"' \
+              '.[] | "esptool --chip \(.chip) write-flash 0x0 firmware-\($v)-\(.variant // .chip)-full.bin"' \
               .github/board-targets.json
             echo "\`\`\`"
             echo ""

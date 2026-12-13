@@ -48,3 +48,6 @@
 compile.log
 /dist/
 partitions.csv
+
+# LittleFS upload staging for the AMOLED-1.75C (copy of sd_card_root/, see README)
+/data/

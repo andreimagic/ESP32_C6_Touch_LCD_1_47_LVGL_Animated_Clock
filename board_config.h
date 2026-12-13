@@ -58,8 +58,8 @@
 //    Driver classes and the ES8311 register sequence: taken from that repo's
 //      Arduino examples 01_HelloWorld, 05_LVGL_Widgets (13_LVGL_Widgets.ino),
 //      03_LVGL_AXP2101_ADC_Data and 07_ES8311 — and re-verified against the
-//      library versions this project pins (GFX 1.6.8, SensorLib 0.3.3,
-//      XPowersLib 0.2.6), which is what CI actually builds with.
+//      library versions this project pins (GFX 1.7.0, SensorLib 0.5.2,
+//      XPowersLib 0.3.3), which is what CI actually builds with.
 //
 //  !! LCD reset is GPIO1, touch reset is GPIO2 — they are NOT shared !!
 //  Issue #88 listed "LCD RST=2, shared with touch". The schematic says
@@ -67,18 +67,17 @@
 //  (LCD_RESET 1, TP_RST 2). Two separate lines; driving 2 as the panel reset
 //  would reset the touch controller instead.
 //
-//  !! Display geometry — a 320x172 viewport, not a native 466x466 UI !!
-//  Every screen in the application is laid out in absolute 320x172 landscape
-//  coordinates (carousels, editors, the game fields, ~80 hard-coded sizes and
-//  positions). Rather than rewrite every screen, LVGL keeps rendering the same
-//  320x172 frame and the flush callback places it in the centre of the round
-//  panel; everything outside stays black, which on AMOLED means pixels off.
-//  The corners of that rectangle sit 182px from the centre, well inside the
-//  233px radius, so nothing is clipped by the round glass. Pixel density is
-//  ~266ppi against the LCD's ~247ppi, so the UI comes out almost exactly the
-//  physical size it is on the 1.47" boards. Touch is mapped back the same way.
-//  A native round UI is a separate piece of work; UI_H_RES/UI_V_RES and
-//  BOARD_VIEW_X/Y are the seam it would grow from.
+//  !! Display geometry — round UI + a centred 320x172 "legacy stage" !!
+//  LVGL drives the whole 466x466 panel (DISP_H_RES/DISP_V_RES). The screens
+//  you see most — home clock, emotion GIFs, analog clock, status, battery,
+//  shutdown and alarm warning — have round layouts that use the full circle
+//  (BOARD_ROUND_UI). Everything else in the application (carousel editors,
+//  apps menu, games, Bingo, metronome, macroPad...) is still laid out in
+//  absolute 320x172 coordinates, so the sketch builds it inside a 320x172
+//  container centred on the panel, on a black backdrop that covers the round
+//  home while one of those screens is open. Those screens look and behave
+//  exactly as on the 1.47" boards (same physical size at ~266ppi) and can be
+//  moved to round layouts one at a time. See "legacy stage" in the sketch.
 // ---------------------------------------------------------------------------
 #if defined(BOARD_AMOLED_175C)
 
@@ -116,7 +115,7 @@
   #define I2S_SCLK_PIN      9
   #define I2S_LRCK_PIN      45
   #define I2S_DOUT_PIN      8     // ESP32 -> ES8311 DSDIN
-  #define I2S_DIN_PIN       10    // ES7210 mic ADC -> ESP32; unused (mics out of scope)
+  #define I2S_DIN_PIN       10    // ES7210 mic ADC -> ESP32 (guitar tuner)
   #define AMP_EN_PIN        46    // PA_CTRL, active HIGH
 
   #define BOARD_HAS_IMU     1     // QMI8658 at 0x6B on the shared bus — tilt features on
@@ -131,6 +130,7 @@
   #define BOARD_HAS_PMIC           1   // AXP2101: battery voltage, charging
   #define BOARD_HAS_SPEAKER        1   // ES8311 + NS4150B + speaker
   #define BOARD_HAS_VOLUME_CONTROL 1   // ES8311 DAC volume register 0x32
+  #define BOARD_HAS_MICROPHONE     1   // 2 MEMS mics on an ES7210 ADC: guitar tuner
 
   // BOOT button on GPIO0 (an RTC GPIO on the S3) wakes the board from deep
   // sleep, in addition to the alarm timer. The PWR button goes to the AXP2101's
@@ -154,13 +154,35 @@
   #define ROTATION          0     // panel native orientation, as in Waveshare's examples
   #define BOARD_PANEL_NEEDS_EVEN_AREAS 1
 
-  // The 320x172 application frame, centred on the panel. Offsets are kept even
-  // so the CO5300's even-alignment rule holds for every flushed area: 72 rather
-  // than the exact-centre 73, i.e. the frame sits one pixel left of centre.
+  // LVGL resolution = the whole round panel.
+  #define DISP_H_RES        466
+  #define DISP_V_RES        466
+  #define BOARD_ROUND_UI    1
+
+  // The 320x172 legacy stage, centred on the panel (see the note above).
+  // 72 rather than the exact-centre 73 keeps it on even pixels.
   #define UI_H_RES          320
   #define UI_V_RES          172
   #define BOARD_VIEW_X      72    // (466 - 320) / 2 = 73, rounded down to even
   #define BOARD_VIEW_Y      146   // (466 - 172) / 2
+
+  // Buttons:
+  //   PWR  short   display on/off (clock keeps running; alarms turn it on)
+  //   PWR  hold    real power-off: at 1.5 s "keep holding" + 3 s countdown;
+  //                letting go cancels, reaching 0 makes the PMIC cut every
+  //                rail (PWR turns it back on; alarms cannot fire)
+  //   PWR  6 s     the PMIC's own hard power-off
+  //   BOOT short   back to the home clock from any screen
+  //   BOOT 1.5 s   quick-settings menu (volume dial first)
+  //   BOOT + PWR   hold BOOT, then PWR 1.5 s: USB download mode for flashing
+  //                (this board has no RESET key — see board_amoled_drivers.h)
+  //   BOOT         also wakes the board from deep sleep
+  #define BOARD_HAS_DISPLAY_BUTTON 1
+  #define BOARD_HAS_QUICK_SETTINGS 1
+  // Pocket-watch touch: no single-tap actions on the home clock or the analog
+  // clock (long-press only), and the settings that used to hang off them live
+  // in the BOOT long-press menu instead. See README "Pocket-safe touch".
+  #define BOARD_POCKET_TOUCH 1
 
   // 40-line partial buffer (25.6 KB internal RAM). The QSPI write is synchronous,
   // so fewer, larger flushes are what buys frame rate here.
@@ -172,15 +194,17 @@
   // towards the user), so the raw reading is remapped once, right after each
   // getAccel(). Identity until verified on hardware — flip these if tilt
   // steering goes the wrong way (see README, "AMOLED: hardware checklist").
+  // Y (left/right) confirmed reversed on hardware: brightness tilt went the
+  // wrong way. X (forward/back) not yet checked — see the README checklist.
   #define BOARD_IMU_SWAP_XY  0
   #define BOARD_IMU_INVERT_X 0
-  #define BOARD_IMU_INVERT_Y 0
+  #define BOARD_IMU_INVERT_Y 1
 
   // Tone loudness: the original firmware drives the passive buzzer at duty
   // 80..128 out of 255. Duty 128 is mapped to this peak sample amplitude
   // (of 32767), and ES8311 DAC volume sets the analogue gain on top.
   #define BOARD_TONE_AMPLITUDE   6000
-  #define BOARD_SPEAKER_VOLUME   80    // percent, ES8311 register 0x32
+  #define BOARD_SPEAKER_VOLUME   80    // percent, ES8311 register 0x32, until config.ini [audio] volume is read
 
   #define BOARD_NEW_LCD_BUS() \
       new Arduino_ESP32QSPI(LCD_CS, LCD_SCK, LCD_SDIO0, LCD_SDIO1, LCD_SDIO2, LCD_SDIO3)
@@ -204,7 +228,32 @@
   #define BOARD_BATTERY_RAW()         amoled_battery_mv()
   #define BOARD_BATTERY_RAW_LABEL     "PMIC mV"   // no ADC count to show; the gauge's mV
   #define BOARD_VOLUME_SET(pct)       amoled_volume_set(pct)
+  // Keep the speaker amp powered while a timing-critical screen is open
+  // (Metronome, ToneQuest), so no note waits for the amp to wake up.
+  #define BOARD_SPEAKER_HOLD(on)      amoled_amp_hold(on)
   #define BOARD_IMU_REMAP(a)          amoled_imu_remap(a)
+  #define BOARD_DISPLAY_BUTTON_POLL() amoled_display_button_poll()
+  #define BOARD_PMIC_POWER_OFF()      amoled_power_off()
+  #define BOARD_DISPLAY_WAKE()        amoled_display_set_off(false)
+  // Display off as a PWR click does (not BOARD_DISPLAY_SLEEP, which is the
+  // pre-deep-sleep shutdown of panel, touch, amp and mics)
+  #define BOARD_DISPLAY_OFF()         amoled_display_set_off(true)
+  #define BOARD_DISPLAY_IS_OFF()      (amoled_disp_off)
+  // Shortcuts: what a BOARD_BTN_*_MULTI event was
+  #define BOARD_PWR_MULTI_N()         (amoled_pwr_multi_n)
+  #define BOARD_PWR_MULTI_DARK()      (amoled_pwr_multi_dark)
+  #define BOARD_BOOT_MULTI_N()        (amoled_boot_multi_n)
+  #define BOARD_BOOT_MULTI_ENABLE(on) (amoled_boot_multi = (on))
+  // A screen can claim PWR clicks (stopwatch): each click is reported at once
+  // as BOARD_BTN_PWR_CLICK, timestamped, instead of switching the display
+  #define BOARD_PWR_CAPTURE(on)       amoled_pwr_capture_set(on)
+  #define BOARD_PWR_CLICK_US()        (amoled_pwr_click_us)
+  #define BOARD_PMIC_TEMP_C()         amoled_pmic_temp_c()   // AXP2101 die, °C (NAN if absent)
+  // Guitar tuner: mics + pitch detector (board_amoled_drivers.h)
+  #define BOARD_MIC_START()           amoled_mic_start()
+  #define BOARD_MIC_STOP()            amoled_mic_stop()
+  #define BOARD_TUNER_HZ()            ((float)amoled_tuner_hz)
+  #define BOARD_TUNER_SEQ()           ((uint32_t)amoled_tuner_seq)
 
 // ══════════════════════════════════════════════════════════════════════════════
 //  ESP32-C6-Touch-LCD-1.47
@@ -422,15 +471,43 @@
   #define ROTATION          1     // landscape, 320x172
 #endif
 
-// The application's own frame. On the LCD boards it IS the rotated panel, so
-// the viewport offset is zero and the flush/touch maths below reduce to what
-// they always were.
+// The application's own frame. On the LCD boards it IS the rotated panel and
+// the whole LVGL display, so there is no stage and no offset.
 #ifndef UI_H_RES
   #define UI_H_RES          320
   #define UI_V_RES          172
   #define BOARD_VIEW_X      0
   #define BOARD_VIEW_Y      0
 #endif
+#ifndef DISP_H_RES
+  #define DISP_H_RES        UI_H_RES
+  #define DISP_V_RES        UI_V_RES
+#endif
+#ifndef BOARD_ROUND_UI
+  #define BOARD_ROUND_UI    0
+#endif
+#ifndef BOARD_HAS_DISPLAY_BUTTON
+  #define BOARD_HAS_DISPLAY_BUTTON 0
+#endif
+#ifndef BOARD_POCKET_TOUCH
+  #define BOARD_POCKET_TOUCH 0
+#endif
+#ifndef BOARD_HAS_MICROPHONE
+  #define BOARD_HAS_MICROPHONE 0
+#endif
+#ifndef BOARD_HAS_QUICK_SETTINGS
+  #define BOARD_HAS_QUICK_SETTINGS 0
+#endif
+
+// Events returned by BOARD_DISPLAY_BUTTON_POLL() (a bitmask; 0 = nothing).
+#define BOARD_BTN_POWER_LONG  0x01   // power-off popup
+#define BOARD_BTN_HOME        0x02   // back to the home clock
+#define BOARD_BTN_SETTINGS    0x04   // quick-settings menu
+#define BOARD_BTN_POWER_UP    0x08   // PWR released (ends a "keep holding" countdown)
+#define BOARD_BTN_PWR_MULTI   0x10   // PWR double/triple click (count, dark: see the AMOLED hooks)
+#define BOARD_BTN_COMBO       0x20   // PWR click while BOOT is held
+#define BOARD_BTN_BOOT_MULTI  0x40   // BOOT double/triple click (only counted when assigned)
+#define BOARD_BTN_PWR_CLICK   0x80   // PWR click while a screen has claimed it (stopwatch)
 
 #ifndef BOARD_LVGL_BUF_LINES
   #define BOARD_LVGL_BUF_LINES 20
@@ -451,6 +528,7 @@
 
   #define BOARD_PANEL_INIT()          lcd_reg_init()
   #define BOARD_PMIC_INIT()           do { } while (0)
+  #define BOARD_PMIC_POWER_OFF()      do { } while (0)   // no PMIC: never called
   #define BOARD_TOUCH_INIT() \
       bsp_touch_init(&Wire, Touch_RST, Touch_INT, \
                      gfx->getRotation(), gfx->width(), gfx->height())
@@ -474,7 +552,13 @@
   #define BOARD_BATTERY_RAW_LABEL     "ADC raw"
 
   #define BOARD_VOLUME_SET(pct)       do { (void)(pct); } while (0)
+  #define BOARD_SPEAKER_HOLD(on)      do { (void)(on); } while (0)   // passive buzzer: always ready
   #define BOARD_IMU_REMAP(a)          do { } while (0)
+  #define BOARD_DISPLAY_BUTTON_POLL() (0)         // BOARD_BTN_* bitmask
+  #define BOARD_DISPLAY_WAKE()        do { } while (0)
+  #define BOARD_DISPLAY_OFF()         do { } while (0)
+  #define BOARD_DISPLAY_IS_OFF()      (false)
+  #define BOARD_PMIC_TEMP_C()         (NAN)                  // no power-management chip
 
 #endif
 

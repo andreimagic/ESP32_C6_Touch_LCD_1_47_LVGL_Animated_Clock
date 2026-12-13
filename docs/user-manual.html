@@ -139,11 +139,12 @@
                 <li><strong>Bingo!:</strong> An on-device 1&ndash;90 number caller. Tap anywhere, or tilt the device left/right, to draw the next ball — a large circle plays a cycle-and-reveal animation with a buzzer pattern before showing the number. <strong>Long-press inside the circle</strong> to see the full call history; long-press anywhere else to exit. Numbers never repeat within a game. Pair it with a printed ticket from the <a href="#web-config">Web Configuration</a> page.</li>
                 <li><strong>ToneQuest:</strong> A tone-memory game &mdash; repeat the sequence you are shown. Every game opens as a <strong>bubble level</strong>: tilt to move the ball and hold it inside the centre ring until the round starts (the sub-note reads <em>level the device</em>). Then watch &mdash; each step lights one screen edge as a glowing semicircle and sounds that edge&rsquo;s own tone &mdash; and repeat it by rolling the ball into the same edges in the same order, bringing it back near the middle between moves. Level 1 is four moves and every level adds one. A mistake ends the run and shows your best; tap the popup to play again, long-press to exit. On a board with no accelerometer the game does not disappear &mdash; it takes four-way <strong>swipes</strong> instead, and a tap starts the round in place of the levelling gate. The ball still flies to the edge you sent it to, so the screen reads the same.</li>
                 <li><strong>Fighter Jet:</strong> Turn to line up enemies, fire while they are ahead, and survive rounds that add more enemies. On the C6, hold steady for the start/resume calibration, tilt forward when prompted to set the fire direction, then level the device. Tilt left/right to turn, farther to turn faster, forward to fire and backward to brake. On the S3, enable the KY-023 joystick in <strong>Extra Games</strong>; push left/right to turn, forward to fire and back to brake. The best score is rounds survived.</li>
+                <li><strong>Math. Right?:</strong> A sum appears with an answer that may be right or wrong. <strong>Swipe right</strong> if it is right and <strong>left</strong> if it is wrong, before the countdown runs out &mdash; or tilt right/left on the C6, or push the joystick on the S3. Pick <em>Easy</em> (plus and minus) or <em>Hard</em> (adds times and divide) when you open it; each keeps its own best score. One wrong answer or a timeout ends the run and shows the correct result. Tap to pause, long-press to exit. Works on both boards.</li>
             </ul>
             <p>In Fighter Jet, tap the <strong>centre half</strong> of the playfield to pause or resume and long-press the centre to exit. Tap or hold either <strong>outer quarter</strong> to raise the Healing Force Shield; on the S3, clicking the joystick also raises it. The default shield lasts five seconds, restores 10% of maximum health per second and absorbs half of incoming damage. While active, it disables firing and slows the jet to one-quarter speed; turning remains available. Tap the game-over popup to restart, or long-press to exit.</p>
 
             <h3>Playing the tilt games on a board with no motion sensor</h3>
-            <p>The ESP32-S3 version of this clock has no motion sensor, so <strong>Tennis Letters</strong>, <strong>Letters Rain</strong>, <strong>Snake Letters</strong> and <strong>Fighter Jet</strong> are hidden there &mdash; there would be nothing to steer them with &mdash; and ToneQuest asks for swipes instead of tilt.</p>
+            <p>The ESP32-S3 version of this clock has no motion sensor, so <strong>Tennis Letters</strong>, <strong>Letters Rain</strong>, <strong>Snake Letters</strong> and <strong>Fighter Jet</strong> are hidden there &mdash; there would be nothing to steer them with &mdash; and ToneQuest asks for swipes instead of tilt. Math. Right? is always available, because swipes answer it on every board.</p>
             <p>Plugging in a small <strong>KY-023 joystick</strong> restores the four hidden games and provides joystick control for ToneQuest. Five jumper leads to the pin header along the edge of the board:</p>
             <ul>
                 <li><strong>GND</strong> &rarr; a GND pin (header pin 3)</li>
@@ -177,8 +178,58 @@
             </div>
 
             <h3>Deep Sleep & Waking</h3>
-            <p>When the device is powered off via the Battery screen, it enters a low-power deep sleep. To wake the device, press the physical <strong>RESET</strong> button on the board.</p>
+            <p>When the device is powered off via the Battery screen (long-press &rarr; <em>Deep sleep in 5&hellip;</em>), it enters a low-power deep sleep. To wake the device, press the physical <strong>RESET</strong> button on the board &mdash; or <strong>BOOT</strong> on the round AMOLED, which has no RESET key.</p>
             <p><strong>Alarm Auto-Wake:</strong> If an alarm is set in <strong>WiFi mode</strong>, the device will automatically wake up 5 minutes early to sync time via NTP, ensuring your alarm fires at the exact second. In <strong>AP</strong> or <strong>Off</strong> mode there's no sync source, so it just wakes 30 seconds before the alarm instead — and if the time can't be verified when the alarm fires, it still sounds, but shows a text warning instead of the usual animation so you know to check another clock.</p>
+        </section>
+
+        <section id="amoled">
+            <h2>⌚ The Round AMOLED (Touch AMOLED 1.75C)</h2>
+            <p>The round 466&times;466 board runs the same clock, games and web configuration, with a few differences that make it work as a pocket watch. Backgrounds are true black, so only the digits and controls light up.</p>
+
+            <h3>Buttons</h3>
+            <div class="table-responsive">
+                <table>
+                    <thead>
+                        <tr><th>Button</th><th>Press</th><th>Hold</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td><strong>PWR</strong></td><td><strong>Click:</strong> display off / on (about 0.4&nbsp;s after the click). While dark, touches and BOOT are ignored and the screen stops drawing; an alarm or timer turns it back on.<br><strong>Double / triple click:</strong> shortcuts (below) &mdash; by default, with the screen off: double = show the time for 5&nbsp;s, triple = flashlight; with it on: double = start/stop the timer, triple = flashlight.</td><td><strong>Power off:</strong> &ldquo;Keep holding to power off&rdquo; and a 3&nbsp;s countdown. Let go to cancel. PWR turns it back on. (Holding 6&nbsp;s is the hardware power-off for a stuck clock.)</td></tr>
+                        <tr><td><strong>BOOT</strong></td><td>Back to the home clock from anywhere. Double / triple click: shortcuts, if you assign them. Hold BOOT and click PWR: mute game sounds (default).</td><td>The <strong>Settings menu</strong>.</td></tr>
+                    </tbody>
+                </table>
+            </div>
+            <p><strong>Power off vs. deep sleep:</strong> power off (hold PWR) uses next to no battery but the alarm will <em>not</em> ring; deep sleep (hold the battery screen) keeps the alarm and wakes with BOOT.</p>
+
+            <h3>Pocket-safe touch</h3>
+            <p>On the home clock nothing happens on a tap. <strong>Hold</strong> a quarter of the circle to open it: upper-left the smile animation, upper-right the analog clock, lower-left status, lower-right battery. On the analog clock, taps do nothing either; hold (or press BOOT) to go back. The settings and USB options that used to open from those screens are in the Settings menu.</p>
+
+            <h3>Settings menu (hold BOOT)</h3>
+            <p>Scroll the list; the row nearest the middle is the one in focus. Tap a row to open it, hold to go back one step, and the menu reopens where you left it.</p>
+            <div class="table-responsive">
+                <table>
+                    <thead>
+                        <tr><th>Row</th><th>What it does</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td><strong>Clock, Alarm</strong></td><td>The same editors as the 1.47&Prime; carousel; hold to save.</td></tr>
+                        <tr><td><strong>Stopwatch</strong></td><td>Tap <em>Start</em> &mdash; or click <strong>PWR</strong>, which starts and stops the stopwatch while this screen is open (it does not turn the screen off here). <em>Lap</em> records a lap while running; when stopped the same button is <em>Reset</em>. Leave the screen and the stopwatch keeps going; PWR is the screen button again.</td></tr>
+                        <tr><td><strong>Timer</strong></td><td>Slide the hours and minutes up and down, drag round the outer ring for seconds, tap <em>Not yet</em> to make it <em>Ready!</em>, then hold to start.</td></tr>
+                        <tr><td><strong>WiFi</strong></td><td>Shows the current mode; choose WiFi, AP or Off, hold to apply.</td></tr>
+                        <tr><td><strong>USB Options</strong></td><td>USB mode (mouse jiggler) and macroPad.</td></tr>
+                        <tr><td><strong>Volume</strong></td><td>A full-screen dial: drag round the ring clockwise for louder. Hold anywhere off the ring to go back.</td></tr>
+                        <tr><td><strong>Metronome</strong></td><td>Opens the metronome directly: turn the outer dial for BPM, &minus;/+ for single steps, START/STOP, and 2/4 &middot; 3/4 &middot; 4/4 at the bottom.</td></tr>
+                        <tr><td><strong>Guitar Tuner</strong></td><td>Uses the clock&rsquo;s microphones. Hold it near the guitar and pluck one string at a time: the note, how many cents off it is (the arc turns green when in tune), the frequency, and the nearest string of standard tuning (E A D G B E).</td></tr>
+                        <tr><td><strong>Shortcuts</strong></td><td>Choose what each button combination does: tap a slot (PWR &times;2 or &times;3 with the screen off or on, BOOT &times;2 or &times;3, BOOT+PWR), then tap an action &mdash; time glance, timer, alarm on/off, sounds on/off, WiFi, flashlight, metronome, tuner, dice, coin, bingo and more. With the screen off, the clock answers with a rising tone (on), a falling tone (off) or a low note (nothing to do).</td></tr>
+                        <tr><td><strong>Flashlight</strong></td><td>The whole screen as a light. Swipe left/right for steady white, flashing white or red; it dims when the screen faces you. Swipe down, hold, or click PWR to turn it off.</td></tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <h3>Games on the round screen</h3>
+            <p>Metronome, ToneQuest and Fighter Jet use the whole circle. The other games keep their original shape, enlarged to the biggest rectangle that fits inside the circle.</p>
+
+            <h3>Updating the firmware</h3>
+            <p>On the <a href="flash.html">web flasher</a>, choose <strong>Touch AMOLED 1.75C</strong>. If the computer does not see the clock, hold <strong>BOOT</strong> and then also hold <strong>PWR</strong> until the screen says <em>USB download mode</em>.</p>
         </section>
 
         <section id="web-config">

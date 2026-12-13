@@ -250,9 +250,13 @@
   </div>
 
   <h1>Flash your clock <img src="assets/favicon-32.png" srcset="assets/favicon-32.png 1x, assets/icon-192.png 2x" width="28" height="28" alt="" style="vertical-align:middle;margin-right:.5rem;border-radius:6px"></h1>
-  <p class="lede">Plug the clock into your computer with a USB&nbsp;cable and install straight from the browser — no Arduino IDE needed. Works with both the ESP32-C6 and ESP32-S3 boards; it detects which one's connected and flashes the right build automatically.</p>
+  <p class="lede">Plug the clock into your computer with a USB&nbsp;cable and install straight from the browser — no Arduino IDE needed. Works with the ESP32-C6 and ESP32-S3 Touch LCD 1.47&Prime; boards (it detects which one is connected) and the round ESP32-S3 Touch AMOLED 1.75C &mdash; pick your board below.</p>
 
   <div class="flash-panel">
+    <div class="channel-toggle board-toggle">
+      <button type="button" class="board-btn channel-btn active" data-board="lcd">Touch LCD 1.47&Prime;</button>
+      <button type="button" class="board-btn channel-btn" data-board="amoled">Touch AMOLED 1.75C</button>
+    </div>
     <div class="channel-toggle">
       <button type="button" class="channel-btn active" data-channel="stable">Stable</button>
       <button type="button" class="channel-btn" data-channel="edge">Edge</button>
@@ -260,7 +264,7 @@
     <div class="install-slot" data-role="install-slot">
       <p class="status" data-role="status">Checking latest version&hellip;</p>
     </div>
-    <p class="note">Touch LCD 1.47&Prime; &mdash; ESP32-C6 or ESP32-S3</p>
+    <p class="note" data-role="board-note">Touch LCD 1.47&Prime; &mdash; ESP32-C6 or ESP32-S3, detected automatically</p>
   </div>
 
   <div class="steps">
@@ -270,7 +274,8 @@
       <li>Connect the board's USB-C port directly to your computer (skip hubs if the port isn't recognized).</li>
       <li>If your OS asks which driver to use, pick the one matching your board's USB-to-serial chip (usually CP210x or CH9102).</li>
       <li>Click Install, choose the matching serial port from the browser prompt, and keep the tab open until it finishes.</li>
-      <li>If it asks whether to erase first, only tick that if you want a clean slate — it wipes the whole chip, including saved settings/GIFs on an SD-less S3.</li>
+      <li>If it asks whether to erase first, only tick that if you want a clean slate — it wipes the whole chip, including saved settings/GIFs on an SD-less S3 or the AMOLED.</li>
+      <li><strong>Touch AMOLED 1.75C:</strong> pick the AMOLED board above — both boards are ESP32-S3, so the chip alone cannot tell them apart, and the LCD build will not drive the round screen. The AMOLED has no RESET key; if the port does not appear, put it in download mode: with the clock running, hold <strong>BOOT</strong> and then also hold <strong>PWR</strong> for 1.5&nbsp;s (the screen says <em>USB download mode</em>). If the firmware is stuck, hold PWR 6&nbsp;s to power off, then hold BOOT, press PWR, and let go of BOOT a second later.</li>
     </ol>
   </div>
 
@@ -298,10 +303,21 @@ const FIRMWARE_BASE = { stable: "firmware/stable", edge: "firmware/edge" };
 // One manifest build per chip family — ESP Web Tools detects which chip is
 // actually connected and picks the matching entry itself, so one button
 // covers both boards instead of needing one per board.
-const CHIP_BUILDS = [
-  { chipFamily: "ESP32-C6", file: "esp32c6-full.bin" },
-  { chipFamily: "ESP32-S3", file: "esp32s3-full.bin" },
-];
+// The AMOLED is also an ESP32-S3, so it cannot share that manifest: the
+// board picker chooses between the two sets.
+const BOARD_BUILDS = {
+  lcd: [
+    { chipFamily: "ESP32-C6", file: "esp32c6-full.bin" },
+    { chipFamily: "ESP32-S3", file: "esp32s3-full.bin" },
+  ],
+  amoled: [
+    { chipFamily: "ESP32-S3", file: "esp32s3-amoled175c-full.bin" },
+  ],
+};
+const BOARD_NOTES = {
+  lcd:    "Touch LCD 1.47\u2033 \u2014 ESP32-C6 or ESP32-S3, detected automatically",
+  amoled: "Touch AMOLED 1.75C \u2014 ESP32-S3, round 466\u00d7466 screen",
+};
 
 function absoluteUrl(path) {
   // Must be absolute: the manifest itself is served as a blob: URL, and a
@@ -329,7 +345,7 @@ function manifestUrlFor(channel, version) {
     // single flash is classified as new, which is why false is dangerous
     // here specifically (it silently erased on every install).
     new_install_prompt_erase: true,
-    builds: CHIP_BUILDS.map(({ chipFamily, file }) => ({
+    builds: BOARD_BUILDS[state.board].map(({ chipFamily, file }) => ({
       chipFamily,
       parts: [{ path: absoluteUrl(`${FIRMWARE_BASE[channel]}/${file}`), offset: 0 }],
     })),
@@ -342,14 +358,14 @@ function makeInstallButton(channel, version) {
   btn.setAttribute("manifest", manifestUrlFor(channel, version));
   btn.setAttribute("log-console", ""); // live log instead of a bare progress bar
   btn.innerHTML = `
-    <button slot="activate">Install ${version}</button>
+    <button slot="activate">Install ${version}${state.board === "amoled" ? " (AMOLED)" : ""}</button>
     <span slot="unsupported">Open this page in Chrome, Edge, or Firefox 151+ on a computer.</span>
     <span slot="not-allowed">This page needs to be served over HTTPS.</span>
   `;
   return btn;
 }
 
-const state = { channel: "stable", releases: { stable: null, edge: null } };
+const state = { board: "lcd", channel: "stable", releases: { stable: null, edge: null } };
 
 function render() {
   const slot = document.querySelector('[data-role="install-slot"]');
@@ -378,12 +394,22 @@ function render() {
   slot.appendChild(p);
 }
 
-document.querySelectorAll(".channel-btn").forEach(btn => {
+document.querySelectorAll(".channel-btn[data-channel]").forEach(btn => {
   btn.addEventListener("click", () => {
     if (btn.dataset.channel === state.channel) return;
     state.channel = btn.dataset.channel;
-    document.querySelectorAll(".channel-btn").forEach(b => b.classList.toggle("active", b === btn));
+    document.querySelectorAll(".channel-btn[data-channel]").forEach(b => b.classList.toggle("active", b === btn));
     render(); // switching channels never calls the API by itself
+  });
+});
+
+document.querySelectorAll(".board-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    if (btn.dataset.board === state.board) return;
+    state.board = btn.dataset.board;
+    document.querySelectorAll(".board-btn").forEach(b => b.classList.toggle("active", b === btn));
+    document.querySelector('[data-role="board-note"]').textContent = BOARD_NOTES[state.board];
+    render(); // the manifest is rebuilt for the chosen board
   });
 });
 

@@ -52,9 +52,15 @@
 // ══════════════════════════════════════════════════════════════════════════════
 // `gfx` is declared as Arduino_GFX*, which has no setBrightness(); that lives
 // on Arduino_OLED. The object really is an Arduino_CO5300 (BOARD_NEW_LCD_DRIVER).
-static inline void amoled_set_brightness(uint8_t level)
+static uint8_t amoled_brightness = 160;   // last level asked for (restored on wake)
+static inline void amoled_panel_brightness(uint8_t level)
 {
   static_cast<Arduino_CO5300 *>(gfx)->setBrightness(level);
+}
+static inline void amoled_set_brightness(uint8_t level)
+{
+  amoled_brightness = level;
+  amoled_panel_brightness(level);
 }
 
 // Display on/off without sleeping. While off:
@@ -69,23 +75,46 @@ static inline void amoled_set_brightness(uint8_t level)
 //    dark.
 static bool amoled_disp_off = false;
 
+// Two things made the old frame come back on wake (the analog clock showing
+// the minute from when it went dark, then jumping):
+//  - pausing LVGL's refresh timer did not hold: LVGL resumes it on every
+//    invalidation (LV_EVENT_REFR_REQUEST), so it went on rendering in the
+//    dark. The sketch now re-pauses it from that event and its flush callback
+//    pushes nothing while dark (amoled_disp_off);
+//  - drawing the fresh frame before DISPON evidently did not reach the
+//    panel's memory while it was in DISPOFF, so DISPON lit the old frame.
+// The CO5300 drops memory writes while in DISPOFF (a frame drawn before DISPON
+// never arrived; a frame drawn after it is seen being painted top to bottom).
+// So: the panel memory is cleared to black just before it goes dark (nothing
+// stale can ever show), and on wake the panel is switched on at brightness 0
+// — lit but invisible — the whole current frame is drawn into it, and only
+// then is the brightness brought back. The new frame appears at once.
+static void amoled_redraw_all(lv_display_t *d)
+{
+  if (!d) return;
+  lv_obj_invalidate(lv_display_get_screen_active(d));
+  lv_obj_invalidate(lv_display_get_layer_top(d));
+  lv_obj_invalidate(lv_display_get_layer_sys(d));
+  lv_refr_now(d);
+}
+
 static void amoled_display_set_off(bool off)
 {
   if (off == amoled_disp_off) return;
-  amoled_disp_off = off;
   lv_display_t *d = lv_display_get_default();
   lv_timer_t   *refr = d ? lv_display_get_refr_timer(d) : nullptr;
   if (off) {
+    amoled_disp_off = true;     // from here the flush callback pushes nothing
     if (refr) lv_timer_pause(refr);
+    gfx->fillScreen(RGB565_BLACK);   // panel memory black: nothing stale to show later
     gfx->displayOff();          // CO5300 0x28: panel dark, brightness setting kept
   } else {
-    if (d) {
-      lv_obj_invalidate(lv_display_get_screen_active(d));
-      lv_obj_invalidate(lv_display_get_layer_top(d));
-      lv_obj_invalidate(lv_display_get_layer_sys(d));
-    }
-    if (refr) { lv_timer_resume(refr); lv_timer_ready(refr); }   // redraw now...
-    gfx->displayOn();           // 0x29 ...and light the panel
+    amoled_disp_off = false;
+    if (refr) lv_timer_resume(refr);
+    amoled_panel_brightness(0); // lit but invisible...
+    gfx->displayOn();           // 0x29: accepts memory writes again
+    amoled_redraw_all(d);       // ...while the full frame goes in
+    amoled_panel_brightness(amoled_brightness);   // then shown, all at once
   }
   Serial.printf("[DISP] display %s\n", off ? "OFF (PWR button, rendering paused)" : "ON");
 }
@@ -352,6 +381,15 @@ static void amoled_power_off()
   amoled_pmu.shutdown();
 }
 
+// Charger state from the PMIC: 0 = on battery, 1 = charging,
+// 2 = on USB power but not charging (battery full, or charge finished)
+static int amoled_charge_state()
+{
+  if (!amoled_pmu_ok) return 0;
+  if (amoled_pmu.isCharging()) return 1;
+  return amoled_pmu.isVbusIn() ? 2 : 0;
+}
+
 static uint32_t amoled_battery_mv()
 {
   if (!amoled_pmu_ok || !amoled_pmu.isBatteryConnect()) return 4200;
@@ -384,6 +422,13 @@ static void amoled_touch_init()
   // reset to come back out of it, then set the coordinate space. Mirroring
   // both axes is what makes (0,0) the top-left of the panel at rotation 0.
   amoled_touch.sleep();
+  // SensorLib 0.5: sleep() turns TP_RST and TP_INT into open-drain outputs,
+  // and reset() — now the generic TouchDrvInterface one — no longer switches
+  // RST back to a push-pull output (0.3.3's CST92xx reset() did). Its "high"
+  // then only lets the line float, the controller stays held in reset and the
+  // panel never reports a touch. Restore both pins first.
+  pinMode(Touch_RST, OUTPUT);
+  pinMode(Touch_INT, INPUT_PULLUP);
   amoled_touch.reset();
   amoled_touch.setMaxCoordinates(LCD_H_RES, LCD_V_RES);
   amoled_touch.setMirrorXY(true, true);
@@ -393,9 +438,11 @@ static void amoled_touch_init()
 // LVGL read callback body. The controller is only queried after it has raised
 // TP_INT, and then for as long as the finger stays down so the release is
 // seen; an idle screen costs no I2C traffic at all.
+#define AMOLED_TOUCH_RELEASE_MS  60     // no point this long = finger lifted
 static void amoled_touch_read(lv_indev_data_t *data)
 {
-  static int16_t last_x = 0, last_y = 0;
+  static int16_t  last_x = 0, last_y = 0;
+  static uint32_t last_seen = 0;           // last read that returned a point
 
   if (amoled_disp_off) {                 // dark screen: swallow everything
     amoled_touch_irq  = false;
@@ -424,6 +471,15 @@ static void amoled_touch_read(lv_indev_data_t *data)
     last_x = x;
     last_y = y;
     amoled_touch_down = true;
+    data->state = LV_INDEV_STATE_PRESSED;
+    last_seen = millis();
+  } else if (amoled_touch_down && millis() - last_seen < AMOLED_TOUCH_RELEASE_MS) {
+    // No point in this read, but the finger was down a moment ago. The
+    // CST9217 has no fresh frame for every LVGL read (it answers "already
+    // read" between reports), and taking that as a lift split one swipe into
+    // several press/release pairs: a roller or list stopped mid-drag and the
+    // last piece arrived as a tap. Hold the press until no point has been
+    // seen for AMOLED_TOUCH_RELEASE_MS.
     data->state = LV_INDEV_STATE_PRESSED;
   } else {
     amoled_touch_down = false;
@@ -496,6 +552,16 @@ static volatile uint8_t  amoled_note_lvl = 0;
 // powering down after 2 s of silence.
 static volatile bool     amoled_amp_keep = false;
 static inline void amoled_amp_hold(bool on) { amoled_amp_keep = on; }
+// A one-off warm-up for a short sound after a long silence (shortcut
+// feedback): keep the amp on until this time, without touching
+// amoled_amp_keep, which belongs to the screen that may hold it.
+static volatile uint32_t amoled_amp_until = 0;
+static volatile bool     amoled_amp_is_on = false;   // mirrors the task's amp state
+static inline void amoled_amp_warm(uint32_t ms) { amoled_amp_until = millis() + ms; }
+static inline bool amoled_amp_kept()
+{
+  return amoled_amp_keep || (int32_t)(millis() - amoled_amp_until) < 0;
+}
 
 static inline void amoled_tone_freq(uint32_t hz)   { amoled_tone_hz  = hz; }
 static inline void amoled_tone_duty(uint32_t duty)
@@ -613,8 +679,31 @@ static inline float amoled_polyblep(float t, float dt)
   return 0.0f;
 }
 
+// ── Game-sound voices ("SFX codes") ─────────────────────────────────────────
+// A tone frequency with bit 15 set is not a plain square but one of the Game
+// Boy-style voices the Fighter Jet port uses (see SFX_* in the sketch):
+//   bits 14..13  voice: 0 tone, decaying       (jingle notes, ~100 ms tau)
+//                       1 noise, short decay   (taking a hit)
+//                       2 noise, long decay    (enemy down: the boom)
+//                       3 tone, quiet + quick  (gun blips)
+//   bits 12..0   pitch in Hz (tone) or noise clock in Hz (LFSR shift rate)
+// Plain frequencies (< 32768) are untouched.
+static inline float amoled_sfx_decay(uint32_t code)   // per 4 ms block
+{
+  switch ((code >> 13) & 3) {
+    case 0:  return 0.9608f;    // tau 100 ms
+    case 1:  return 0.9868f;    // tau 300 ms
+    case 2:  return 0.9901f;    // tau 400 ms
+    default: return 0.9355f;    // tau  60 ms
+  }
+}
+
 static void amoled_audio_task(void *)
 {
+  float    env      = 1.0f;                      // SFX voice envelope
+  uint32_t env_hz   = 0;                         // ...and the code it belongs to
+  uint16_t lfsr     = 0x7FFF;                    // noise voice: 15-bit LFSR, as the GB's
+  float    nphase   = 0.0f;
   static int16_t buf[AMOLED_BLOCK_FRAMES * 2];   // interleaved L/R
   float    phase    = 0.0f;                      // 0..1
   float    cur      = 0.0f;                      // current amplitude (ramped)
@@ -629,18 +718,18 @@ static void amoled_audio_task(void *)
     uint32_t hz  = amoled_tone_hz;
 
     const uint32_t seq = amoled_note_seq;
-    if (seq != seen_seq) { seen_seq = seq; owed = AMOLED_MIN_NOTE_BLOCKS; }
+    if (seq != seen_seq) { seen_seq = seq; owed = AMOLED_MIN_NOTE_BLOCKS; env = 1.0f; }
     if (!lvl && owed > 0) {          // switched off already: finish the minimum
       lvl = amoled_note_lvl;
       hz  = amoled_note_hz;
     }
     const bool want = lvl && hz;
 
-    if (!amp_on && (want || amoled_amp_keep)) {
+    if (!amp_on && (want || amoled_amp_kept())) {
       // Bring the amp up, then lead with silence so its start-up does not
       // eat the note. The note waits; its minimum length is still owed.
       digitalWrite(AMP_EN_PIN, HIGH);
-      amp_on = true;
+      amp_on = true; amoled_amp_is_on = true;
       memset(buf, 0, sizeof(buf));
       for (int k = 0; k < AMOLED_AMP_WARMUP_BLOCKS; k++) {
         size_t w; i2s_channel_write(amoled_i2s_tx, buf, sizeof(buf), &w, portMAX_DELAY);
@@ -655,15 +744,21 @@ static void amoled_audio_task(void *)
       play_hz = hz;
       target  = (float)BOARD_TONE_AMPLITUDE * (float)lvl / 128.0f;
       if (target > 32000.0f) target = 32000.0f;
+      if (hz & 0x8000) {                       // SFX voice: envelope per note
+        if (hz != env_hz) { env_hz = hz; env = 1.0f; }
+        target *= env;
+        if (((hz >> 13) & 3) == 3) target *= 0.5f;   // gun blips sit under the jingles
+        env *= amoled_sfx_decay(hz);
+      }
     }
 
     if (target == 0.0f && cur == 0.0f) {
       phase = 0.0f;                  // next note starts on a clean edge
-      if (idle >= AMOLED_AMP_HOLD_BLOCKS && !amoled_amp_keep) {
+      if (idle >= AMOLED_AMP_HOLD_BLOCKS && !amoled_amp_kept()) {
         // Long silence: amp off, stop feeding. auto_clear makes the DMA
         // output zeros on its own, so nothing needs writing until the next
         // tone; polling every 2 ms keeps the start latency negligible.
-        if (amp_on) { digitalWrite(AMP_EN_PIN, LOW); amp_on = false; }
+        if (amp_on) { digitalWrite(AMP_EN_PIN, LOW); amp_on = false; amoled_amp_is_on = false; }
         vTaskDelay(pdMS_TO_TICKS(2));
         continue;
       }
@@ -671,12 +766,27 @@ static void amoled_audio_task(void *)
       memset(buf, 0, sizeof(buf));
     } else {
       // Tone, or the release tail of one: band-limited square, ramped level.
-      const float dt   = (float)(play_hz ? play_hz : 1000) / (float)AMOLED_SAMPLE_RATE;
+      // SFX noise voice: the LFSR's low bit, clocked at the code's rate.
+      const bool     sfx   = (play_hz & 0x8000) != 0;
+      const bool     noise = sfx && (((play_hz >> 13) & 3) == 1 || ((play_hz >> 13) & 3) == 2);
+      const uint32_t f     = sfx ? (play_hz & 0x1FFF) : play_hz;
+      const float dt   = (float)(f ? f : 1000) / (float)AMOLED_SAMPLE_RATE;
       const float step = (target > 0.0f ? target : cur) / (float)AMOLED_RAMP_SAMPLES;
       for (int i = 0; i < AMOLED_BLOCK_FRAMES; i++) {
         if      (cur < target) { cur += step; if (cur > target) cur = target; }
         else if (cur > target) { cur -= step; if (cur < target) cur = target; }
-        float v = (phase < 0.5f) ? 1.0f : -1.0f;
+        float v;
+        if (noise) {
+          nphase += dt;
+          while (nphase >= 1.0f) {
+            nphase -= 1.0f;
+            const uint16_t b = (uint16_t)((lfsr ^ (lfsr >> 1)) & 1);
+            lfsr = (uint16_t)((lfsr >> 1) | (b << 14));
+          }
+          buf[2 * i] = buf[2 * i + 1] = (int16_t)(((lfsr & 1) ? 1.0f : -1.0f) * cur);
+          continue;
+        }
+        v = (phase < 0.5f) ? 1.0f : -1.0f;
         v += amoled_polyblep(phase, dt);
         float t2 = phase + 0.5f; if (t2 >= 1.0f) t2 -= 1.0f;
         v -= amoled_polyblep(t2, dt);

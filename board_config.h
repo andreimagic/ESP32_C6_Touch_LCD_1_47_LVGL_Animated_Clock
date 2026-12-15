@@ -221,6 +221,7 @@
   #define BOARD_BUZZER_INIT()         amoled_audio_init()
   #define BOARD_BUZZER_WRITE(duty)    amoled_tone_duty(duty)
   #define BOARD_BUZZER_FREQ(hz)       amoled_tone_freq(hz)
+  #define BOARD_HAS_SFX_SYNTH         1   // noise + decaying voices (SFX codes)
   #define BOARD_BACKLIGHT_INIT(level) amoled_set_brightness(level)
   #define BOARD_SET_BACKLIGHT(level)  amoled_set_brightness(level)
   #define BOARD_DISPLAY_SLEEP()       amoled_prepare_sleep()
@@ -231,6 +232,9 @@
   // Keep the speaker amp powered while a timing-critical screen is open
   // (Metronome, ToneQuest), so no note waits for the amp to wake up.
   #define BOARD_SPEAKER_HOLD(on)      amoled_amp_hold(on)
+  // Short sound after a long silence: is the amp up, and wake it for `ms`
+  #define BOARD_SPEAKER_READY()       (amoled_amp_is_on)
+  #define BOARD_SPEAKER_WARM(ms)      amoled_amp_warm(ms)
   #define BOARD_IMU_REMAP(a)          amoled_imu_remap(a)
   #define BOARD_DISPLAY_BUTTON_POLL() amoled_display_button_poll()
   #define BOARD_PMIC_POWER_OFF()      amoled_power_off()
@@ -249,6 +253,7 @@
   #define BOARD_PWR_CAPTURE(on)       amoled_pwr_capture_set(on)
   #define BOARD_PWR_CLICK_US()        (amoled_pwr_click_us)
   #define BOARD_PMIC_TEMP_C()         amoled_pmic_temp_c()   // AXP2101 die, °C (NAN if absent)
+  #define BOARD_CHARGE_STATE()        amoled_charge_state()  // 0 battery, 1 charging, 2 on USB, full
   // Guitar tuner: mics + pitch detector (board_amoled_drivers.h)
   #define BOARD_MIC_START()           amoled_mic_start()
   #define BOARD_MIC_STOP()            amoled_mic_stop()
@@ -553,17 +558,25 @@
 
   #define BOARD_VOLUME_SET(pct)       do { (void)(pct); } while (0)
   #define BOARD_SPEAKER_HOLD(on)      do { (void)(on); } while (0)   // passive buzzer: always ready
+  #define BOARD_SPEAKER_READY()       (true)
+  #define BOARD_SPEAKER_WARM(ms)      do { (void)(ms); } while (0)
   #define BOARD_IMU_REMAP(a)          do { } while (0)
   #define BOARD_DISPLAY_BUTTON_POLL() (0)         // BOARD_BTN_* bitmask
   #define BOARD_DISPLAY_WAKE()        do { } while (0)
   #define BOARD_DISPLAY_OFF()         do { } while (0)
   #define BOARD_DISPLAY_IS_OFF()      (false)
   #define BOARD_PMIC_TEMP_C()         (NAN)                  // no power-management chip
+  // The 1.47" boards' charger has no status line to a GPIO (only its LED),
+  // so the firmware cannot tell charging from running on battery.
+  #define BOARD_CHARGE_STATE()        (0)
 
 #endif
 
 // Convenience wrappers named in issue #88. Built on the two primitives above,
 // so they behave identically on every board.
+#ifndef BOARD_HAS_SFX_SYNTH
+#define BOARD_HAS_SFX_SYNTH 0   // passive buzzer: SFX codes play as plain tones
+#endif
 #define BOARD_TONE_START(hz)  do { BOARD_BUZZER_FREQ(hz); BOARD_BUZZER_WRITE(128); } while (0)
 #define BOARD_TONE_STOP()     BOARD_BUZZER_WRITE(0)
 

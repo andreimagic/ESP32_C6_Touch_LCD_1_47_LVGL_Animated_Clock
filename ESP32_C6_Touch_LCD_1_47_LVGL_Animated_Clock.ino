@@ -139,6 +139,12 @@ struct AppConfig {
   bool anim_schedule_enabled         = true;    // [animation] schedule
   int  anim_duration_sec             = 10;      // [animation] duration
   bool menu_sounds                   = true;    // [menu] sounds
+  uint8_t clock_face                 = 0;       // [menu] clock_face: 0 digital, 1 analog (AMOLED home face)
+  // [menu] show_date / show_battery / show_mute — AMOLED home complications,
+  // a face mask: 0 off, 1 digital, 2 analog, 3 both
+  uint8_t show_date                  = 3;
+  uint8_t show_battery               = 3;
+  uint8_t show_mute                  = 3;
   uint8_t usb_persona                = USB_HID_SERIAL;  // [usb] mode (S3 only, see UsbPersona)
   // [shortcuts] — AMOLED only; parsed everywhere, written only there
   uint8_t sc_pwr2_dark               = SC_GLANCE;
@@ -347,6 +353,10 @@ static bool modal_from_qs = false;   // CLOCK / TIMER / ALARM / WiFi editors
 static bool usb_from_qs   = false;   // USB Options (USB carousel)
 static void qs_menu_open();
 static void qs_menu_open_async(void * /*unused*/) { qs_menu_open(); }
+// AMOLED home faces (digital / analog) — see "HOME CLOCK FACES"
+static void home_face_create();
+static void home_face_apply(uint8_t face);
+static uint8_t home_face_shown = 0;
 #endif
 static void save_config(void);
 static void apply_wifi_state(void);
@@ -1014,6 +1024,17 @@ lv_timer_t *tilt_timer         = nullptr;
 // scrollable, so nothing suppresses the click), which would close the status
 // screen mid-adjust. overlay_close_event_cb() consumes this flag instead.
 bool        swipe_consumed_tap = false;
+
+// True when the current press turned into a swipe. LVGL still sends CLICKED
+// after a gesture, and LONG_PRESSED during a slow one (see SWIPE INPUT at
+// ToneQuest), so tap and hold handlers that sit under a swipe check this
+// first. gesture_dir is cleared on every new press. Scrolling is different:
+// LVGL already sends neither event once an object scrolls.
+static inline bool touch_was_swipe()
+{
+  lv_indev_t *i = lv_indev_active();
+  return i && lv_indev_get_gesture_dir(i) != LV_DIR_NONE;
+}
 bool        emotion_tilt_active = false;   // true while UL smile GIF is open
 const char *emotion_current_gif = nullptr; // tracks which GIF is showing
 lv_timer_t *buzzer_timer      = nullptr;  // alarm beep pattern timer
@@ -2051,6 +2072,17 @@ static void load_config()
         cfg.menu_sounds = (strcmp(val,"true")==0||strcmp(val,"1")==0);
         Serial.printf("[CFG]   menu.sounds    = %s\n", cfg.menu_sounds?"true":"false");
       }
+      else if (strcmp(key, "show_date") == 0 || strcmp(key, "show_battery") == 0 ||
+               strcmp(key, "show_mute") == 0) {
+        const uint8_t m = strcmp(val, "both") == 0 ? 3 : strcmp(val, "analog") == 0 ? 2
+                        : strcmp(val, "digital") == 0 ? 1 : 0;
+        (key[5] == 'd' ? cfg.show_date : key[5] == 'b' ? cfg.show_battery : cfg.show_mute) = m;
+        Serial.printf("[CFG]   menu.%s = %d\n", key, m);
+      }
+      else if (strcmp(key, "clock_face") == 0) {
+        cfg.clock_face = (strcmp(val, "analog") == 0) ? 1 : 0;
+        Serial.printf("[CFG]   menu.clock_face = %s\n", cfg.clock_face ? "analog" : "digital");
+      }
     }
 
 #if BOARD_HAS_VOLUME_CONTROL
@@ -2666,6 +2698,15 @@ static void save_config()
 
   fw.print("\n[menu]\n");
   fw.printf("sounds = %s\n", cfg.menu_sounds ? "true" : "false");
+#if BOARD_HAS_QUICK_SETTINGS
+  fw.printf("clock_face = %s\n", cfg.clock_face ? "analog" : "digital");   // AMOLED home face
+  {
+    static const char *const M[4] = { "off", "digital", "analog", "both" };
+    fw.printf("show_date = %s\n",    M[cfg.show_date & 3]);
+    fw.printf("show_battery = %s\n", M[cfg.show_battery & 3]);
+    fw.printf("show_mute = %s\n",    M[cfg.show_mute & 3]);
+  }
+#endif
 
   fw.print("\n[christmas]\n");
   fw.printf("enabled = %s\n", cfg.christmas_enabled ? "true" : "false");
@@ -4960,6 +5001,11 @@ void my_print(lv_log_level_t level, const char *buf) { Serial.print(buf); Serial
 
 void my_disp_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 {
+#if BOARD_IS_AMOLED_175C
+  // Display off: keep the panel's memory as it was left (black) — see
+  // amoled_display_set_off(). Nothing is pushed over QSPI to a dark panel.
+  if (amoled_disp_off) { lv_display_flush_ready(disp); return; }
+#endif
   uint32_t w = area->x2 - area->x1 + 1;
   uint32_t h = area->y2 - area->y1 + 1;
   // px_map is raw pixel bytes; cast to uint16_t* for RGB565
@@ -5024,6 +5070,22 @@ static const char *battery_icon(int pct)
   if (pct >= 25) return LV_SYMBOL_BATTERY_2;
   if (pct >= 10) return LV_SYMBOL_BATTERY_1;
   return LV_SYMBOL_BATTERY_EMPTY;
+}
+
+// Charging indicator, wherever the battery icon is shown (battery screen
+// title, home complication): a lightning bolt before the battery symbol,
+// and the text turns green while charging / light blue on USB when full.
+// Only boards that can sense the charger report it (BOARD_CHARGE_STATE);
+// on the others it stays 0 and nothing changes.
+static const char *battery_charge_prefix(int st)
+{
+  return st ? LV_SYMBOL_CHARGE " " : "";
+}
+static bool battery_charge_color(int st, lv_color_t *c)
+{
+  if (st == 1) { *c = lv_color_make(90, 220, 110);  return true; }   // charging
+  if (st == 2) { *c = lv_color_make(120, 190, 255); return true; }   // on USB, full
+  return false;
 }
 
 // Read current battery percentage (shared by timer + low-bat check)
@@ -5321,8 +5383,14 @@ static void battery_timer_callback(lv_timer_t * /*timer*/)
     snprintf(buf, sizeof(buf), "%.2f V", volts);
     lv_label_set_text(label_voltage, buf);
   }
-  if (label_percent)
-    lv_label_set_text_fmt(label_percent, "%s  %d%%", battery_icon(pct), pct);
+  if (label_percent) {
+    const int st = BOARD_CHARGE_STATE();
+    lv_label_set_text_fmt(label_percent, "%s%s  Battery  %d%%",
+                          battery_charge_prefix(st), battery_icon(pct), pct);
+    lv_color_t c = lv_color_make(180, 180, 220);
+    battery_charge_color(st, &c);
+    lv_obj_set_style_text_color(label_percent, c, 0);
+  }
   battery_temps_refresh();
 
   // ── Home screen clock colour by battery level ────────────────────────────
@@ -5547,13 +5615,20 @@ static void close_scheduled_gif()
   }
 }
 
+// True only while the bare home clock (digital, or the AMOLED's analog face)
+// is what is on screen — defined further down, next to home_screen_init(),
+// where every screen's container is declared.
+static bool home_clock_visible();
+static lv_obj_t *sched_sleep_obj = nullptr;   // the 20:15 sleep GIF, if it is the open overlay
+
 static void run_scheduled_animation(int hour)
 {
   if (!cfg.anim_schedule_enabled) return;
   if (!storageAvailable)          return;
-  if (overlay_cont)               return;  // another screen already open
-  if (apps_cont)                  return;  // apps menu open (incl. metronome)
-  if (!home_time_lbl)             return;  // clock face not visible yet
+  // Ambient animations only ever replace the idle clock: never on top of a
+  // game, the Metronome, the tuner, a menu, an editor, a status / battery
+  // screen, the USB menus — and not while the AMOLED's display is off.
+  if (!home_clock_visible())      return;
 
   const char *path = is_night_time(hour) ? GIF_SLEEP_PATH : GIF_SMILE_PATH;
   Serial.printf("[ANIM] %s GIF for %ds\n",
@@ -5630,14 +5705,21 @@ static void run_daily_automation(int hour, int minute)
   if (hour == 20 && minute ==  0) set_brightness(1);
 
   // ── Sleep animation: auto-start at 20:15 ─────────────────────────────────
-  if (hour == 20 && minute == 15) {
+  if (hour == 20 && minute == 15 && storageAvailable && home_clock_visible()) {
     Serial.println("[SCHED] Starting sleep animation");
-    show_gif_fullscreen(GIF_SLEEP_PATH);   // opens overlay if not already open
+    show_gif_fullscreen(GIF_SLEEP_PATH);
+    sched_sleep_obj = overlay_cont;
+    // Closed by hand meanwhile: forget it, so a later screen that happens to
+    // reuse the same memory is never mistaken for it at 21:00
+    if (sched_sleep_obj)
+      lv_obj_add_event_cb(sched_sleep_obj, [](lv_event_t *) { sched_sleep_obj = nullptr; },
+                          LV_EVENT_DELETE, nullptr);
   }
 
   // ── Sleep animation: auto-stop at 21:00 if still playing ─────────────────
+  // Only that GIF: whatever else the user has open at 21:00 stays open.
   if (hour == 21 && minute ==  0) {
-    if (overlay_cont) {
+    if (overlay_cont && overlay_cont == sched_sleep_obj) {
       Serial.println("[SCHED] Auto-closing sleep animation at 21:00");
       // Simulate a close — reuse the same logic as tapping to return
       if (tilt_timer) { lv_timer_delete(tilt_timer); tilt_timer = nullptr; }
@@ -5645,6 +5727,7 @@ static void run_daily_automation(int hour, int minute)
       lv_obj_delete(overlay_cont);
       overlay_cont = nullptr;
     }
+    sched_sleep_obj = nullptr;
   }
 
   // ── Morning brightness ramp ───────────────────────────────────────────────
@@ -5795,6 +5878,7 @@ static void overlay_close_event_cb(lv_event_t *e)
 static void overlay_close_longpress_cb(lv_event_t *e)
 {
   if (lv_event_get_code(e) != LV_EVENT_LONG_PRESSED) return;
+  if (touch_was_swipe()) return;
   lv_indev_wait_release(lv_indev_active());
   overlay_close_now();
 }
@@ -6219,10 +6303,13 @@ static void show_battery_screen(void)
 
   // ── Title: icon + "Battery" + live % (updated by battery_timer_callback) ──
   label_percent = lv_label_create(overlay_cont);
-  lv_label_set_text_fmt(label_percent, "%s  Battery  %d%%",
-                        battery_icon(pct_now), pct_now);
+  const int st_now = BOARD_CHARGE_STATE();
+  lv_label_set_text_fmt(label_percent, "%s%s  Battery  %d%%",
+                        battery_charge_prefix(st_now), battery_icon(pct_now), pct_now);
   lv_obj_set_style_text_font(label_percent, RUI(&lv_font_montserrat_14, &lv_font_montserrat_24), 0);
-  lv_obj_set_style_text_color(label_percent, lv_color_make(180, 180, 220), 0);
+  lv_color_t title_c = lv_color_make(180, 180, 220);
+  battery_charge_color(st_now, &title_c);
+  lv_obj_set_style_text_color(label_percent, title_c, 0);
   lv_obj_align(label_percent, LV_ALIGN_TOP_MID, 0, RUI(8, 72));
   lv_obj_set_ignore_layout(label_percent, true);
 
@@ -6796,6 +6883,7 @@ static void te_sec_cb(lv_event_t *e)
 
 static void te_tog_cb(lv_event_t * /*e*/)
 {
+  if (touch_was_swipe()) return;          // CLICKED follows a swipe that began here
   edit_enabled = !edit_enabled;
   te_refresh_toggle();
 }
@@ -7089,6 +7177,7 @@ static void modal_close()
 static void modal_longpress_cb(lv_event_t *e)
 {
   if (lv_event_get_code(e)!=LV_EVENT_LONG_PRESSED) return;
+  if (touch_was_swipe()) return;          // a slow swipe is not "hold to save"
   lv_indev_wait_release(lv_indev_active());
 #if BOARD_HAS_QUICK_SETTINGS
   const bool back_to_qs = modal_from_qs;
@@ -7346,6 +7435,10 @@ static void clock_face_show(lv_timer_t *t)
   lv_obj_move_background(home_bell_lbl);
   lv_obj_move_background(home_timer_lbl);
   lv_obj_move_background(home_time_lbl);
+#if BOARD_HAS_QUICK_SETTINGS
+  home_face_create();                  // analog face, behind everything else
+  home_face_apply(cfg.clock_face);
+#endif
 
   // Show immediately rather than waiting one full second
   clock_tick_cb(nullptr);
@@ -7656,6 +7749,21 @@ static void menu_tone(int freq, int ms)
 
 struct Note { uint16_t freq; uint16_t ms; };
 
+// Game Boy-style voices for a Note's freq (Fighter Jet, after the GBC port's
+// sound). The AMOLED's synth plays them as noise / decaying tones (see
+// amoled_sfx_decay in board_amoled_drivers.h); a passive buzzer cannot, so
+// sfx_plain() turns each into the nearest plain tone.
+#define SFX_TONE(hz)    (uint16_t)(0x8000 | (0 << 13) | ((hz) & 0x1FFF))   // decaying note
+#define SFX_NOISE(hz)   (uint16_t)(0x8000 | (1 << 13) | ((hz) & 0x1FFF))   // short crunch
+#define SFX_BOOM(hz)    (uint16_t)(0x8000 | (2 << 13) | ((hz) & 0x1FFF))   // long boom
+#define SFX_BLIP(hz)    (uint16_t)(0x8000 | (3 << 13) | ((hz) & 0x1FFF))   // quiet quick tone
+static inline uint16_t sfx_plain(uint16_t f)
+{
+  if (!(f & 0x8000)) return f;
+  const uint16_t hz = f & 0x1FFF, v = (f >> 13) & 3;
+  return (v == 1 || v == 2) ? (uint16_t)(hz / 4) : hz;   // noise -> a low buzz
+}
+
 // One definition of each melody, shared by the blocking menu player and the
 // async in-game player below.
 static const Note SUCCESS_TUNE[] = {   // A5 B5 C5 B5 C5 D5 C5 D5 E5 D5 E5 E5
@@ -7733,7 +7841,7 @@ static void tune_tick_cb(lv_timer_t *t)
   if (freq == 0) {
     BOARD_BUZZER_WRITE(0);
   } else {
-    BOARD_BUZZER_FREQ(freq);
+    BOARD_BUZZER_FREQ(BOARD_HAS_SFX_SYNTH ? freq : sfx_plain(freq));
     BOARD_BUZZER_WRITE(96);
   }
   lv_timer_set_period(t, dur);
@@ -8119,6 +8227,7 @@ static void apps_close()
 static void apps_longpress_cb(lv_event_t *e)
 {
   if (lv_event_get_code(e) != LV_EVENT_LONG_PRESSED) return;
+  if (touch_was_swipe()) return;          // a slow swipe must not quit the app
   lv_indev_wait_release(lv_indev_active());
   if (app_subphase > 0) {
     metro_stop();
@@ -8781,12 +8890,13 @@ static void metro_set_bpm(int bpm)
 }
 
 static void metro_minus_cb(lv_event_t *e)
-{ if (lv_event_get_code(e)==LV_EVENT_CLICKED) metro_set_bpm(metro_bpm - 1); }
+{ if (lv_event_get_code(e)==LV_EVENT_CLICKED && !touch_was_swipe()) metro_set_bpm(metro_bpm - 1); }
 static void metro_plus_cb(lv_event_t *e)
-{ if (lv_event_get_code(e)==LV_EVENT_CLICKED) metro_set_bpm(metro_bpm + 1); }
+{ if (lv_event_get_code(e)==LV_EVENT_CLICKED && !touch_was_swipe()) metro_set_bpm(metro_bpm + 1); }
 static void metro_start_cb(lv_event_t *e)
 {
   if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  if (touch_was_swipe()) return;
   if (metro_running) metro_stop_audio(); else metro_start();
 }
 static void metro_slider_cb(lv_event_t *e)
@@ -8814,6 +8924,7 @@ static void metro_slider_cb(lv_event_t *e)
 static void metro_sig_cb(lv_event_t *e)
 {
   if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  if (touch_was_swipe()) return;
   int sig = (int)(intptr_t)lv_event_get_user_data(e);
   if (sig == metro_beats) return;
   metro_beats = sig;
@@ -13130,6 +13241,7 @@ static uint32_t fj_round_t0   = 0;
 static int      fj_phase      = FJ_P_PLAY;
 static bool     fj_running    = false;
 static bool     fj_beat_high  = false;
+static bool     fj_fresh      = false;   // a new game: its first play gets the start jingle
 static bool     fj_kill_pend  = false;           // an enemy died this frame
 static bool     fj_hurt_pend  = false;           // a hit cost health this frame
 static bool     fj_deflect_pend = false;         // a hit was absorbed by the shield this frame
@@ -13177,31 +13289,55 @@ static void fj_cal_begin(void);
 static void fj_show_popup(void);
 
 // ── Sound ────────────────────────────────────────────────────────────────────
-static const Note FJ_KILL_TUNE[]  = { {NOTE_E5, 50}, {NOTE_A5, 70} };
-static const Note FJ_ROUND_TUNE[] = { {NOTE_C5, 80}, {NOTE_E5, 80}, {NOTE_A5, 160} };
-static const Note FJ_CAL_TUNE[]   = { {NOTE_A4, 50} };
-static const Note FJ_SHIELD_TUNE[] = { {NOTE_C5, 60}, {NOTE_A5, 120} };
-// Taking fire. A short falling "crunch" when a hit costs health; a single
-// high ping when the shield soaked it up. Kept in the 330-1760 Hz band, where
-// the 1.47" boards' passive buzzers still have some output (they are weak
-// below ~300 Hz) and the AMOLED's speaker is clear.
-static const Note FJ_HURT_TUNE[]    = { {587, 30}, {440, 30}, {330, 60} };   // D5 A4 E4
+// The GBC port's sound (gbc-fighterjet, platform_gbc.c), on one voice:
+//  - jingles: CH2 notes 6 frames (~100 ms) apart, each fading (NR22 0xA1);
+//  - enemy down: a CH4 noise boom (NR43 0x6B, ~1.4 kHz clock, long fade)
+//    under the E5-A5 jingle — here the boom leads, the jingle follows;
+//  - hit taken: a short CH4 noise crunch (NR43 0x55, ~1.6 kHz clock, 125 ms);
+//  - guns: the GBC's per-tick gun blip is left out (silent guns, by choice);
+//  - start: the title jingle C5 E5 A5 C6; game over G4 E4 C4 A3, or
+//    C5 E5 G5 C6 on a new best, ~1.2 s after the fatal hit (its explosion).
+// The shield-deflect ping has no GBC counterpart and stays as it was.
+// On the AMOLED these are real noise / decaying voices (SFX_*); the 1.47"
+// boards' buzzer plays the nearest plain tones.
+static const Note FJ_KILL_TUNE[]   = { {SFX_BOOM(1365), 140}, {SFX_TONE(NOTE_E5), 100},
+                                       {SFX_TONE(NOTE_A5), 160} };
+static const Note FJ_ROUND_TUNE[]  = { {SFX_TONE(NOTE_C5), 100}, {SFX_TONE(NOTE_E5), 100},
+                                       {SFX_TONE(NOTE_A5), 200} };
+static const Note FJ_CAL_TUNE[]    = { {NOTE_A4, 50} };
+static const Note FJ_SHIELD_TUNE[] = { {SFX_TONE(NOTE_C5), 100}, {SFX_TONE(NOTE_A5), 200} };
+static const Note FJ_START_TUNE[]  = { {SFX_TONE(NOTE_C5), 100}, {SFX_TONE(NOTE_E5), 100},
+                                       {SFX_TONE(NOTE_A5), 100}, {SFX_TONE(1047), 250} };
+static const Note FJ_HURT_TUNE[]   = { {SFX_NOISE(1638), 125} };
 static const Note FJ_DEFLECT_TUNE[] = { {1760, 25} };                        // A6
+// Game over: the fatal hit's crunch, a beat for the explosion, then the tune
+static const Note FJ_OVER_TUNE[]   = { {SFX_BOOM(1365), 300}, {0, 900},
+                                       {SFX_TONE(NOTE_G4), 100}, {SFX_TONE(NOTE_E4), 100},
+                                       {SFX_TONE(NOTE_C4), 100}, {SFX_TONE(220), 300} };
+static const Note FJ_BEST_TUNE[]   = { {SFX_BOOM(1365), 300}, {0, 900},
+                                       {SFX_TONE(NOTE_C5), 100}, {SFX_TONE(NOTE_E5), 100},
+                                       {SFX_TONE(784), 100}, {SFX_TONE(1047), 300} };
+#define FJ_N(t) (int)(sizeof(t) / sizeof(t[0]))
 
 // which: 0 = enemy down, 1 = round cleared, 2 = calibration step, 3 = shield up,
-//        4 = hit taken (health lost), 5 = hit deflected by the shield.
+//        4 = hit taken (health lost), 5 = hit deflected by the shield,
+//        7 = start, 8 = game over,
+//        9 = game over with a new best.
 // Rides the shared async tune player, so the game keeps ticking while it plays.
 static void fj_sfx(int which)
 {
   if (!cfg.menu_sounds) return;
   tune_stop();
   switch (which) {
-    case 0:  tune_notes = FJ_KILL_TUNE;  tune_total = 2; break;
-    case 1:  tune_notes = FJ_ROUND_TUNE; tune_total = 3; break;
-    case 3:  tune_notes = FJ_SHIELD_TUNE; tune_total = 2; break;
-    case 4:  tune_notes = FJ_HURT_TUNE;    tune_total = 3; break;
-    case 5:  tune_notes = FJ_DEFLECT_TUNE; tune_total = 1; break;
-    default: tune_notes = FJ_CAL_TUNE;   tune_total = 1; break;
+    case 0:  tune_notes = FJ_KILL_TUNE;    tune_total = FJ_N(FJ_KILL_TUNE);    break;
+    case 1:  tune_notes = FJ_ROUND_TUNE;   tune_total = FJ_N(FJ_ROUND_TUNE);   break;
+    case 3:  tune_notes = FJ_SHIELD_TUNE;  tune_total = FJ_N(FJ_SHIELD_TUNE);  break;
+    case 4:  tune_notes = FJ_HURT_TUNE;    tune_total = FJ_N(FJ_HURT_TUNE);    break;
+    case 5:  tune_notes = FJ_DEFLECT_TUNE; tune_total = FJ_N(FJ_DEFLECT_TUNE); break;
+    case 7:  tune_notes = FJ_START_TUNE;   tune_total = FJ_N(FJ_START_TUNE);   break;
+    case 8:  tune_notes = FJ_OVER_TUNE;    tune_total = FJ_N(FJ_OVER_TUNE);    break;
+    case 9:  tune_notes = FJ_BEST_TUNE;    tune_total = FJ_N(FJ_BEST_TUNE);    break;
+    default: tune_notes = FJ_CAL_TUNE;     tune_total = FJ_N(FJ_CAL_TUNE);     break;
   }
   tune_step  = 0;
   tune_timer = lv_timer_create(tune_tick_cb, 1, nullptr);
@@ -13799,7 +13935,8 @@ static void fj_cal_finish()
   fj_phase = FJ_P_PLAY;
   fj_fire_hold = 0;
   fj_brake_cnt = 0;
-  fj_sfx(2);
+  fj_sfx(fj_fresh ? 7 : 2);  // new game: the GBC title jingle C5 E5 A5 C6; resume: a tick
+  fj_fresh = false;
 }
 
 // One calibration tick (called from the game tick, ~20 Hz)
@@ -13893,7 +14030,7 @@ static void fj_on_death()
     fj_beat_high      = true;
     save_config();
   }
-  if (fj_beat_high) tune_play_success(); else tune_play_failure();
+  fj_sfx(fj_beat_high ? 9 : 8);      // the GBC port's game-over / new-best jingles
 
   // Leave the explosion on screen for a beat before the popup covers it
   fj_over_timer = lv_timer_create(fj_over_cb, 1200, nullptr);
@@ -14223,7 +14360,9 @@ static void fj_game_start()
   fj_shield_label_refresh();
   fj_timer = lv_timer_create(fj_tick_cb, FJ_TICK_MS, nullptr);
 
+  fj_fresh = true;
   if (imuReady && !joy_active()) fj_cal_begin();     // calibrate before the first frame of play
+  else { fj_sfx(7); fj_fresh = false; }               // no calibration: start jingle now
   lv_obj_invalidate(fj_view);
 }
 
@@ -15559,15 +15698,17 @@ static void show_apps()
 #if BOARD_POCKET_TOUCH
   #define HOME_ZONE_EVENT LV_EVENT_LONG_PRESSED
   static inline void home_zone_hold_done() { lv_indev_wait_release(lv_indev_active()); }
+  static inline bool home_zone_swiped()    { return touch_was_swipe(); }   // slow swipe is not a hold
 #else
   #define HOME_ZONE_EVENT LV_EVENT_CLICKED
   static inline void home_zone_hold_done() {}
+  static inline bool home_zone_swiped()    { return false; }   // LCD: unchanged
 #endif
 
 static void home_open_smile();
 static void zone_ul_cb(lv_event_t *e)
 {
-  if (lv_event_get_code(e) != HOME_ZONE_EVENT) return;
+  if (lv_event_get_code(e) != HOME_ZONE_EVENT || home_zone_swiped()) return;
   home_zone_hold_done();
   home_open_smile();
 }
@@ -17003,14 +17144,22 @@ static void show_analog_clock()
   Serial.println("[CLOCK] Analog clock opened");
 }
 
+#if BOARD_HAS_QUICK_SETTINGS
+static void home_face_toggle();
+// AMOLED: the upper-right hold switches the home face (digital <-> analog)
+// and remembers it, instead of opening the analog clock as a separate screen.
 static void zone_ur_cb(lv_event_t *e)
-{ if (lv_event_get_code(e) == HOME_ZONE_EVENT) { home_zone_hold_done(); show_analog_clock(); } }
+{ if (lv_event_get_code(e) == HOME_ZONE_EVENT && !home_zone_swiped()) { home_zone_hold_done(); home_face_toggle(); } }
+#else
+static void zone_ur_cb(lv_event_t *e)
+{ if (lv_event_get_code(e) == HOME_ZONE_EVENT && !home_zone_swiped()) { home_zone_hold_done(); show_analog_clock(); } }
+#endif
 
 static void zone_ll_cb(lv_event_t *e)
-{ if (lv_event_get_code(e) == HOME_ZONE_EVENT) { home_zone_hold_done(); show_status_screen(); } }
+{ if (lv_event_get_code(e) == HOME_ZONE_EVENT && !home_zone_swiped()) { home_zone_hold_done(); show_status_screen(); } }
 
 static void zone_lr_cb(lv_event_t *e)
-{ if (lv_event_get_code(e) == HOME_ZONE_EVENT) { home_zone_hold_done(); show_battery_screen(); } }
+{ if (lv_event_get_code(e) == HOME_ZONE_EVENT && !home_zone_swiped()) { home_zone_hold_done(); show_battery_screen(); } }
 
 #if BOARD_HAS_DISPLAY_BUTTON
 #if BOARD_HAS_QUICK_SETTINGS
@@ -17040,6 +17189,9 @@ static void go_home()
     swipe_consumed_tap = false;
     lv_obj_send_event(overlay_cont, LV_EVENT_CLICKED, nullptr);   // its own tap-to-close
   }
+#if BOARD_HAS_QUICK_SETTINGS
+  if (home_face_shown != cfg.clock_face) home_face_apply(cfg.clock_face);   // after a shortcut's peek
+#endif
   Serial.println("[UI] Home (BOOT button)");
 }
 #endif
@@ -17063,6 +17215,8 @@ static void go_home()
 static lv_obj_t   *qs_cont       = nullptr;   // the menu or the dial, full panel
 static lv_obj_t   *qs_vol_lbl    = nullptr;   // "65%"
 static lv_obj_t   *qs_vol_icon   = nullptr;   // speaker symbol, changes with level
+static lv_obj_t   *qs_vol_cap    = nullptr;   // "Volume" / "Muted - tap the speaker"
+static void qs_volume_show(int v);
 static lv_timer_t *qs_beep_timer = nullptr;
 static int         qs_vol_saved  = -1;        // value at the last config write
 
@@ -17088,6 +17242,9 @@ static void qs_tuner_stop();
 static bool qs_tuner_on = false;
 #endif
 static void qs_clock_open();
+static void qs_face_open();
+static void qs_comp_open();
+static bool qs_comp_on = false;   // Complications list open (hold -> menu)
 static void qs_timer_open();
 static void qs_alarm_open();
 static void qs_wifi_open();
@@ -17098,6 +17255,8 @@ static void qs_usb_open();
 struct QsItem { const char *icon; const char *name; void (*open)(); };
 static const QsItem qs_items[] = {
   { LV_SYMBOL_HOME,       "Clock",       qs_clock_open },
+  { LV_SYMBOL_REFRESH,    "Clock Face",  qs_face_open },
+  { LV_SYMBOL_LIST,       "Complications", qs_comp_open },
   { LV_SYMBOL_STOP,       "Timer",       qs_timer_open },
   { LV_SYMBOL_PLAY,       "Stopwatch",   qs_stopwatch_open },
   { LV_SYMBOL_BELL,       "Alarm",       qs_alarm_open },
@@ -17120,12 +17279,13 @@ static void qs_close()
   qs_flashlight_stop();
   sw_ui_close();
   sc_level = 0;
+  qs_comp_on = false;
 #if BOARD_HAS_MICROPHONE
   qs_tuner_stop();
 #endif
   if (qs_beep_timer) { lv_timer_delete(qs_beep_timer); qs_beep_timer = nullptr; BOARD_BUZZER_WRITE(0); }
   if (qs_cont) { lv_obj_delete(qs_cont); qs_cont = nullptr; }
-  qs_vol_lbl = qs_vol_icon = nullptr;
+  qs_vol_lbl = qs_vol_icon = qs_vol_cap = nullptr;
 }
 
 // Screen changes run from lv_async_call(): the handlers below fire on an object
@@ -17140,7 +17300,7 @@ static void qs_async_back(void * /*unused*/)
     return;
   }
   if (sc_level == 2) { qs_shortcuts_open(); return; }   // action picker -> slot list
-  bool sub = qs_vol_lbl != nullptr || qs_fl_on || sc_level == 1 || qs_sw_on;  // a screen under the menu: back to it
+  bool sub = qs_vol_lbl != nullptr || qs_fl_on || sc_level == 1 || qs_sw_on || qs_comp_on;  // a screen under the menu: back to it
 #if BOARD_HAS_MICROPHONE
   sub = sub || qs_tuner_on;
 #endif
@@ -17157,6 +17317,7 @@ static void qs_async_open(void *idx)
 static void qs_back_longpress_cb(lv_event_t *e)
 {
   if (lv_event_get_code(e) != LV_EVENT_LONG_PRESSED) return;
+  if (touch_was_swipe()) return;          // e.g. a slow swipe in the flashlight
   lv_indev_wait_release(lv_indev_active());
   lv_async_call(qs_async_back, nullptr);
 }
@@ -17193,7 +17354,93 @@ static void qs_hint(lv_obj_t *parent, const char *text)
 static void qs_item_cb(lv_event_t *e)
 {
   if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  if (touch_was_swipe()) return;          // a sideways swipe on a row
   lv_async_call(qs_async_open, lv_event_get_user_data(e));
+}
+
+// ── Round list look ──────────────────────────────────────────────────────────
+// Shared by the Settings menu and the Shortcuts lists, on every scroll step:
+//  - each row is as wide as the circle allows at its height (up to its full
+//    width at the centre), so rows near the top and bottom shrink to follow
+//    the glass instead of being cut off by it;
+//  - rows fade with distance from the centre, so the one in focus stands out
+//    and the ones passing under the title are dim.
+// Only width, bg_opa and text_opa change: no transforms, so no extra layers.
+static void qs_list_fx(lv_obj_t *lst)
+{
+  const int R = DISP_V_RES / 2, CY = DISP_V_RES / 2;
+  const uint32_t n = lv_obj_get_child_count(lst);
+  for (uint32_t i = 0; i < n; i++) {
+    lv_obj_t *row = lv_obj_get_child(lst, i);
+    const int full_w = (int)(intptr_t)lv_obj_get_user_data(row);
+    if (full_w <= 0) continue;
+    lv_area_t a;
+    lv_obj_get_coords(row, &a);
+    const int h  = lv_area_get_height(&a);
+    const int d  = abs((a.y1 + a.y2) / 2 - CY);
+    const int far = d + h / 2;                       // the row's edge furthest from the centre
+    int w = full_w;
+    if (far < R) {
+      const int chord = 2 * (int)sqrtf((float)(R * R - far * far));
+      if (chord - 36 < w) w = chord - 36;            // keep a margin to the rim
+    } else w = 0;
+    if (w < 110) w = 110;
+    if (lv_obj_get_width(row) != w) lv_obj_set_width(row, w);
+    int t = d * 255 / (R - 20);                      // 0 at the centre .. 255 near the rim
+    if (t > 255) t = 255;
+    const lv_opa_t opa = (lv_opa_t)(255 - t * 6 / 10);
+    if (lv_obj_get_style_bg_opa(row, LV_PART_MAIN) != opa) {
+      lv_obj_set_style_bg_opa(row, opa, 0);
+      lv_obj_set_style_text_opa(row, opa, 0);
+    }
+
+    // Focus: the row at the centre (the one a tap or the snap lands on) grows
+    // a little, gets a light rim and a soft blue glow. f = 255 at the centre,
+    // fading to 0 one row away, so the effect slides smoothly from row to row
+    // while scrolling. transform_width/height only enlarge the drawn shape
+    // (no layout change, no layer), so the neighbours do not move.
+    int f = 255 - d * 255 / (h + 4);
+    if (f < 0) f = 0;
+    const int gw = 12 * f / 255, gh = 5 * f / 255;
+    if (lv_obj_get_style_transform_width(row, LV_PART_MAIN) != gw) {
+      lv_obj_set_style_transform_width(row, gw, 0);
+      lv_obj_set_style_transform_height(row, gh, 0);
+      lv_obj_set_style_border_opa(row, (lv_opa_t)f, 0);
+      lv_obj_set_style_shadow_opa(row, (lv_opa_t)(f * 3 / 5), 0);
+    }
+  }
+}
+
+// One-time focus styling of a round-list row (values for qs_list_fx())
+static void qs_row_focus_style(lv_obj_t *row)
+{
+  lv_obj_set_style_border_width(row, 2, 0);
+  lv_obj_set_style_border_color(row, lv_color_make(150, 185, 255), 0);
+  lv_obj_set_style_border_opa(row, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_shadow_width(row, 30, 0);
+  lv_obj_set_style_shadow_spread(row, 2, 0);
+  lv_obj_set_style_shadow_color(row, lv_color_make(70, 120, 255), 0);
+  lv_obj_set_style_shadow_opa(row, LV_OPA_TRANSP, 0);
+}
+
+static void qs_list_scroll_cb(lv_event_t *e)
+{
+  qs_list_fx((lv_obj_t *)lv_event_get_target(e));
+}
+
+// Title above a round list: on a black pill, so rows sliding under it do not
+// show through the text
+static void qs_list_title(lv_obj_t *scr, const char *txt)
+{
+  lv_obj_t *title = lv_label_create(scr);
+  lv_label_set_text(title, txt);
+  lv_obj_set_style_text_color(title, lv_color_make(180, 180, 220), 0);
+  lv_obj_set_style_bg_color(title, lv_color_black(), 0);
+  lv_obj_set_style_bg_opa(title, LV_OPA_COVER, 0);
+  lv_obj_set_style_pad_hor(title, 16, 0);
+  lv_obj_set_style_pad_ver(title, 8, 0);
+  lv_obj_set_style_radius(title, 20, 0);
+  lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 30);
 }
 
 static void qs_menu_open()
@@ -17220,15 +17467,17 @@ static void qs_menu_open()
   lv_obj_set_scroll_snap_y(lst, LV_SCROLL_SNAP_CENTER);
   lv_obj_set_scrollbar_mode(lst, LV_SCROLLBAR_MODE_OFF);
   lv_obj_add_event_cb(lst, qs_back_longpress_cb, LV_EVENT_LONG_PRESSED, nullptr);
+  lv_obj_add_event_cb(lst, qs_list_scroll_cb, LV_EVENT_SCROLL, nullptr);
 
   for (int i = 0; i < QS_ITEM_COUNT; i++) {
     lv_obj_t *row = lv_obj_create(lst);
     lv_obj_set_size(row, ROW_W, ROW_H);
+    lv_obj_set_user_data(row, (void *)(intptr_t)ROW_W);   // full width, for qs_list_fx()
     lv_obj_set_style_bg_color(row, lv_color_make(30, 38, 72), 0);
     lv_obj_set_style_bg_color(row, lv_color_make(60, 80, 140), LV_STATE_PRESSED);
     lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(row, 0, 0);
     lv_obj_set_style_radius(row, ROW_H / 2, 0);
+    qs_row_focus_style(row);
     lv_obj_set_scrollable(row, false);
     lv_obj_add_event_cb(row, qs_item_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
     lv_obj_add_event_cb(row, qs_back_longpress_cb, LV_EVENT_LONG_PRESSED, nullptr);
@@ -17237,6 +17486,9 @@ static void qs_menu_open()
     // WiFi shows its current mode on the row, as the old carousel did
     if (qs_items[i].open == qs_wifi_open)
       lv_label_set_text_fmt(lbl, "%s   WiFi: %s", qs_items[i].icon, wifi_cfg_mode_label());
+    else if (qs_items[i].open == qs_face_open)     // the current face, like WiFi's mode
+      lv_label_set_text_fmt(lbl, "%s   Face: %s", qs_items[i].icon,
+                            cfg.clock_face ? "Analog" : "Digital");
     else
       lv_label_set_text_fmt(lbl, "%s   %s", qs_items[i].icon, qs_items[i].name);
     // Explicit: the row is a plain lv_obj, and the default theme gives its
@@ -17251,13 +17503,13 @@ static void qs_menu_open()
   if (qs_last_idx < 0 || qs_last_idx >= QS_ITEM_COUNT) qs_last_idx = 0;
   lv_obj_update_layout(lst);
   lv_obj_scroll_to_y(lst, qs_last_idx * (ROW_H + GAP), LV_ANIM_OFF);
+  lv_obj_update_layout(lst);
+  qs_list_fx(lst);
 
-  // Title and hint float above the list, in the circle's narrow top and bottom
-  lv_obj_t *title = lv_label_create(scr);
-  lv_label_set_text(title, LV_SYMBOL_SETTINGS "  Settings");
-  lv_obj_set_style_text_color(title, lv_color_make(180, 180, 220), 0);
-  lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 40);
-  qs_hint(scr, "hold = back    BOOT = home");
+  // The title floats above the list in the circle's narrow top. (No hint
+  // line: at the bottom it overlapped the rows, and "hold = back, BOOT =
+  // home" is the same everywhere on this board.)
+  qs_list_title(scr, LV_SYMBOL_SETTINGS "  Settings");
 }
 
 // BOOT long press: the menu from its first row
@@ -17543,13 +17795,13 @@ static int         qs_fl_pwm     = 255;          // current panel level
 #define FL_FLASH_PERIOD 500                      // ms, 120 ms on
 #define FL_FLASH_ON     120
 
-static lv_color_t qs_fl_colour(uint32_t now)
+static int qs_fl_applied = -1;                    // panel level last sent
+
+static lv_color_t qs_fl_colour(uint32_t /*now*/)
 {
   switch (qs_fl_mode) {
     case FL_RED:   return lv_color_make(255, 0, 0);
-    case FL_FLASH: return ((now - qs_fl_t0) % FL_FLASH_PERIOD) < FL_FLASH_ON
-                          ? lv_color_white() : lv_color_black();
-    default:       return lv_color_white();
+    default:       return lv_color_white();   // flashing stays white: it blinks the panel, see qs_fl_tick()
   }
 }
 
@@ -17588,10 +17840,19 @@ static void qs_fl_tick(lv_timer_t * /*t*/)
     else if (qs_fl_dim && z < 0.55f)  qs_fl_dim = false;
   }
   const int target = qs_fl_dim ? FL_DIM_PWM : 255;
-  if (qs_fl_pwm != target) {                           // ease, ~0.3 s end to end
+  if (qs_fl_pwm != target)                             // ease, ~0.3 s end to end
     qs_fl_pwm = (qs_fl_pwm < target) ? min(target, qs_fl_pwm + 40)
                                      : max(target, qs_fl_pwm - 40);
-    BOARD_SET_BACKLIGHT((uint8_t)qs_fl_pwm);
+  // Flashing blinks the panel's brightness, not the picture. Redrawing the
+  // whole 466x466 screen white / black went out in 40-line strips over QSPI,
+  // so each flash wiped down the screen instead of blinking; one brightness
+  // command switches the whole panel at once.
+  const bool dark_phase = qs_fl_mode == FL_FLASH &&
+                          ((now - qs_fl_t0) % FL_FLASH_PERIOD) >= FL_FLASH_ON;
+  const int level = dark_phase ? 0 : qs_fl_pwm;
+  if (level != qs_fl_applied) {
+    BOARD_SET_BACKLIGHT((uint8_t)level);
+    qs_fl_applied = level;
   }
 }
 
@@ -17632,6 +17893,7 @@ static void qs_flashlight_start(bool from_dark)
   qs_fl_pwm       = 255;
   brightness_override = true;                      // the 19:00 dimming must not dim the light
   BOARD_SET_BACKLIGHT(255);
+  qs_fl_applied   = 255;
   // GESTURE_BUBBLE off, or LVGL hands the swipe to the screen beneath and
   // this callback never sees it (same as the jiggler's overlay)
   lv_obj_set_gesture_bubble(scr, false);
@@ -17681,6 +17943,12 @@ static int sc_slot_sel = 0;                  // slot being edited
 
 // Feedback, independent of the "sounds" setting (it is how a dark-screen
 // shortcut says what it did): 0 = on, 1 = off, 2 = nothing to do
+//
+// The speaker amp is off after 2 s of silence, and from cold it swallowed
+// these 150 ms two-note chirps (they played only on a quick repeat, with the
+// amp still up). So when it is off, it is woken first and the chirp starts
+// once it has settled; the 1.47" boards' buzzer is always ready.
+#define SC_AMP_SETTLE_MS  250
 static void sc_feedback(int kind)
 {
   static const Note ON[]  = { {880, 60}, {1320, 90} };
@@ -17690,8 +17958,46 @@ static void sc_feedback(int kind)
   tune_notes = kind == 0 ? ON : kind == 1 ? OFF : NO;
   tune_total = kind == 2 ? 1 : 2;
   tune_step  = 0;
-  tune_timer = lv_timer_create(tune_tick_cb, 1, nullptr);
+  uint32_t delay_ms = 1;
+  if (!BOARD_SPEAKER_READY()) {
+    BOARD_SPEAKER_WARM(SC_AMP_SETTLE_MS + 600);   // through the chirp; the usual 2 s tail follows
+    delay_ms = SC_AMP_SETTLE_MS;
+  }
+  tune_timer = lv_timer_create(tune_tick_cb, delay_ms, nullptr);
   lv_timer_set_repeat_count(tune_timer, -1);
+}
+
+// Mute toast: a small round badge at 12 o'clock with the speaker symbol
+// (red and crossed out = muted, white = sound on), shown for ~1.5 s on top of
+// whatever screen is open, then faded out. It lives on lv_layer_top(), so
+// screen changes do not disturb it; a second toggle replaces the first badge.
+static lv_obj_t *mute_toast_obj = nullptr;
+static void mute_toast(bool muted)
+{
+  if (mute_toast_obj) lv_obj_delete(mute_toast_obj);     // also drops its anims
+  lv_obj_t *b = lv_obj_create(lv_layer_top());
+  mute_toast_obj = b;
+  lv_obj_add_event_cb(b, [](lv_event_t *) { mute_toast_obj = nullptr; },
+                      LV_EVENT_DELETE, nullptr);
+  lv_obj_set_clickable(b, false);           // never steals a touch
+  lv_obj_set_scrollable(b, false);
+  const int D = RUI(48, 84);
+  lv_obj_set_size(b, D, D);
+  lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
+  lv_obj_set_style_pad_all(b, 0, 0);
+  lv_obj_set_style_bg_color(b, muted ? lv_color_make(60, 8, 8) : lv_color_make(20, 28, 56), 0);
+  lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+  lv_obj_set_style_border_width(b, 2, 0);
+  lv_obj_set_style_border_color(b, muted ? lv_color_make(255, 70, 70)
+                                         : lv_color_make(120, 170, 255), 0);
+  lv_obj_align(b, LV_ALIGN_TOP_MID, 0, RUI(4, 18));
+  lv_obj_t *ic = lv_label_create(b);
+  lv_label_set_text(ic, muted ? LV_SYMBOL_MUTE : LV_SYMBOL_VOLUME_MAX);
+  lv_obj_set_style_text_font(ic, RUI(&lv_font_montserrat_24, &lv_font_montserrat_48), 0);
+  lv_obj_set_style_text_color(ic, muted ? lv_color_make(255, 70, 70) : lv_color_white(), 0);
+  lv_obj_center(ic);
+  lv_obj_fade_out(b, 300, 1300);
+  lv_obj_delete_delayed(b, 1650);
 }
 
 // Glance: back to dark after `ms` unless the screen was touched meanwhile
@@ -17713,8 +18019,8 @@ static void sc_glance_arm(uint32_t ms)
 static void sc_wake_home()
 {
   if (sc_glance_timer) { lv_timer_delete(sc_glance_timer); sc_glance_timer = nullptr; }
+  go_home();               // first, so the wake draws the home clock, not the screen left open
   BOARD_DISPLAY_WAKE();
-  go_home();
 }
 
 // Open one app straight from the button: no math gate, hold-to-exit goes home
@@ -17735,8 +18041,8 @@ static void sc_run(uint8_t act, bool dark)
     case SC_GLANCE:
       if (dark) { sc_wake_home(); sc_glance_arm(5000); } else go_home();
       break;
-    case SC_ANALOG:
-      sc_wake_home(); show_analog_clock();
+    case SC_ANALOG:                                // the analog face until home / glance end
+      sc_wake_home(); home_face_apply(1);
       if (dark) sc_glance_arm(8000);
       break;
     case SC_BATTERY:
@@ -17761,6 +18067,8 @@ static void sc_run(uint8_t act, bool dark)
       cfg.menu_sounds = !cfg.menu_sounds;
       save_config();
       sc_feedback(cfg.menu_sounds ? 0 : 1);
+      mute_toast(!cfg.menu_sounds);
+      if (qs_vol_lbl) qs_volume_show(cfg.audio_volume);   // volume screen open: update it
       break;
     case SC_WIFI: {
       static uint8_t prev = WCFG_WIFI;             // the mode to come back to
@@ -17843,6 +18151,7 @@ static lv_obj_t *sc_list(lv_obj_t *scr, int rows, int row_h)
   lv_obj_set_scroll_snap_y(lst, LV_SCROLL_SNAP_CENTER);
   lv_obj_set_scrollbar_mode(lst, LV_SCROLLBAR_MODE_OFF);
   lv_obj_add_event_cb(lst, qs_back_longpress_cb, LV_EVENT_LONG_PRESSED, nullptr);
+  lv_obj_add_event_cb(lst, qs_list_scroll_cb, LV_EVENT_SCROLL, nullptr);
   (void)rows;
   return lst;
 }
@@ -17852,11 +18161,12 @@ static lv_obj_t *sc_row(lv_obj_t *lst, int w, int h, const char *head, const cha
 {
   lv_obj_t *row = lv_obj_create(lst);
   lv_obj_set_size(row, w, h);
+  lv_obj_set_user_data(row, (void *)(intptr_t)w);        // full width, for qs_list_fx()
   lv_obj_set_style_bg_color(row, hl ? lv_color_make(20, 90, 50) : lv_color_make(30, 38, 72), 0);
   lv_obj_set_style_bg_color(row, lv_color_make(60, 80, 140), LV_STATE_PRESSED);
   lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_width(row, 0, 0);
   lv_obj_set_style_radius(row, h / 2, 0);
+  qs_row_focus_style(row);
   lv_obj_set_style_pad_all(row, 0, 0);
   lv_obj_set_scrollable(row, false);
   lv_obj_add_event_cb(row, cb, LV_EVENT_CLICKED, (void *)(intptr_t)idx);
@@ -17881,6 +18191,7 @@ static void sc_picker_open();
 
 static void sc_slot_cb(lv_event_t *e)
 {
+  if (touch_was_swipe()) return;
   sc_slot_sel = (int)(intptr_t)lv_event_get_user_data(e);
   lv_async_call([](void *) { sc_picker_open(); }, nullptr);
 }
@@ -17895,12 +18206,9 @@ static void qs_shortcuts_open()
     sc_row(lst, W, H, SC_SLOTS[i].label, SC_LABELS[*SC_SLOTS[i].val], false, sc_slot_cb, i);
   lv_obj_update_layout(lst);
   lv_obj_scroll_to_y(lst, sc_slot_sel * (H + 12), LV_ANIM_OFF);
-
-  lv_obj_t *title = lv_label_create(scr);
-  lv_label_set_text(title, LV_SYMBOL_KEYBOARD "  Shortcuts");
-  lv_obj_set_style_text_color(title, lv_color_make(180, 180, 220), 0);
-  lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 40);
-  qs_hint(scr, "tap to change    hold = back");
+  lv_obj_update_layout(lst);
+  qs_list_fx(lst);
+  qs_list_title(scr, LV_SYMBOL_KEYBOARD "  Shortcuts");
 }
 
 static void sc_picker_open()
@@ -17914,16 +18222,14 @@ static void sc_picker_open()
     sc_row(lst, W, H, nullptr, SC_LABELS[i], i == cur, sc_pick_cb, i);
   lv_obj_update_layout(lst);
   lv_obj_scroll_to_y(lst, cur * (H + 12), LV_ANIM_OFF);
-
-  lv_obj_t *title = lv_label_create(scr);
-  lv_label_set_text(title, SC_SLOTS[sc_slot_sel].label);
-  lv_obj_set_style_text_color(title, lv_color_make(180, 180, 220), 0);
-  lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 40);
-  qs_hint(scr, "tap to choose    hold = back");
+  lv_obj_update_layout(lst);
+  qs_list_fx(lst);
+  qs_list_title(scr, SC_SLOTS[sc_slot_sel].label);
 }
 
 static void sc_pick_cb(lv_event_t *e)
 {
+  if (touch_was_swipe()) return;
   const int a = (int)(intptr_t)lv_event_get_user_data(e);
   if (a < 0 || a >= SC_COUNT) return;
   *SC_SLOTS[sc_slot_sel].val = (uint8_t)a;
@@ -18090,10 +18396,10 @@ static void qs_stopwatch_open()
   lv_obj_set_style_text_font(sw_cs, &lv_font_montserrat_48, 0);
   lv_obj_set_style_text_color(sw_cs, lv_color_make(255, 170, 60), 0);
 
-  lv_obj_t *lap_btn = sw_button(scr, -72, "Lap", [](lv_event_t *) { sw_lap_reset(); }, &sw_lap_lbl);
+  lv_obj_t *lap_btn = sw_button(scr, -72, "Lap", [](lv_event_t *) { if (!touch_was_swipe()) sw_lap_reset(); }, &sw_lap_lbl);
   (void)lap_btn;
   sw_go_btn = sw_button(scr, 72, "Start",
-                        [](lv_event_t *) { sw_start_stop(esp_timer_get_time()); }, &sw_go_lbl);
+                        [](lv_event_t *) { if (!touch_was_swipe()) sw_start_stop(esp_timer_get_time()); }, &sw_go_lbl);
 
   sw_laps_lbl = lv_label_create(scr);
   lv_obj_set_style_text_font(sw_laps_lbl, &lv_font_montserrat_16, 0);
@@ -18101,7 +18407,7 @@ static void qs_stopwatch_open()
   lv_obj_set_style_text_align(sw_laps_lbl, LV_TEXT_ALIGN_CENTER, 0);
   lv_obj_align(sw_laps_lbl, LV_ALIGN_TOP_MID, 0, 233 + 84);
 
-  qs_hint(scr, "PWR = start / stop    hold = back");
+  qs_hint(scr, "PWR = start / stop");
 
   sw_refresh_buttons();
   sw_refresh_laps();
@@ -18129,12 +18435,39 @@ static void qs_beep()
   lv_timer_set_repeat_count(qs_beep_timer, 1);
 }
 
+
+// Muted (the "sounds" setting off, e.g. by the mute shortcut): the speaker
+// turns red and crossed out, the caption says so, and the level stays visible
+// so it is clear what unmuting brings back. Tapping the speaker toggles mute.
 static void qs_volume_show(int v)
 {
-  if (qs_vol_lbl)  lv_label_set_text_fmt(qs_vol_lbl, "%d%%", v);
-  if (qs_vol_icon) lv_label_set_text(qs_vol_icon,
-                     v == 0 ? LV_SYMBOL_MUTE : v < 50 ? LV_SYMBOL_VOLUME_MID
-                                                      : LV_SYMBOL_VOLUME_MAX);
+  const bool muted = !cfg.menu_sounds;
+  if (qs_vol_lbl) {
+    lv_label_set_text_fmt(qs_vol_lbl, "%d%%", v);
+    lv_obj_set_style_text_color(qs_vol_lbl, muted ? lv_color_make(130, 130, 140)
+                                                  : lv_color_white(), 0);
+  }
+  if (qs_vol_icon) {
+    lv_label_set_text(qs_vol_icon, (muted || v == 0) ? LV_SYMBOL_MUTE
+                                   : v < 50 ? LV_SYMBOL_VOLUME_MID : LV_SYMBOL_VOLUME_MAX);
+    lv_obj_set_style_text_color(qs_vol_icon, muted ? lv_color_make(255, 70, 70)
+                                                   : lv_color_make(80, 180, 255), 0);
+  }
+  if (qs_vol_cap) {
+    lv_label_set_text(qs_vol_cap, muted ? "Muted - tap the speaker" : "Volume");
+    lv_obj_set_style_text_color(qs_vol_cap, muted ? lv_color_make(255, 90, 90)
+                                                  : lv_color_make(160, 160, 180), 0);
+  }
+}
+
+static void qs_vol_icon_cb(lv_event_t *e)
+{
+  if (touch_was_swipe()) return;
+  cfg.menu_sounds = !cfg.menu_sounds;
+  save_config();
+  qs_volume_show(cfg.audio_volume);
+  mute_toast(!cfg.menu_sounds);
+  if (cfg.menu_sounds) qs_beep();
 }
 
 static void qs_dial_cb(lv_event_t *e)
@@ -18147,7 +18480,7 @@ static void qs_dial_cb(lv_event_t *e)
       BOARD_VOLUME_SET(v);
       qs_volume_show(v);
       static int last_tick = -1;              // one tick per 5 % step
-      if (v / 5 != last_tick) { last_tick = v / 5; if (v) qs_beep(); }
+      if (v / 5 != last_tick) { last_tick = v / 5; if (v && cfg.menu_sounds) qs_beep(); }
       break;
     }
     case LV_EVENT_RELEASED:
@@ -18193,15 +18526,19 @@ static void qs_volume_open()
   lv_obj_set_style_text_font(qs_vol_icon, &lv_font_montserrat_48, 0);
   lv_obj_set_style_text_color(qs_vol_icon, lv_color_make(80, 180, 255), 0);
   lv_obj_align(qs_vol_icon, LV_ALIGN_CENTER, 0, -70);
+  // Tappable (mute toggle) with a finger-sized hit area; a hold still
+  // bubbles up to qs_cont and goes back.
+  lv_obj_set_clickable(qs_vol_icon, true);
+  lv_obj_set_event_bubble(qs_vol_icon, true);
+  lv_obj_set_ext_click_area(qs_vol_icon, 24);
+  lv_obj_add_event_cb(qs_vol_icon, qs_vol_icon_cb, LV_EVENT_CLICKED, nullptr);
 
   qs_vol_lbl = lv_label_create(scr);
   lv_obj_set_style_text_font(qs_vol_lbl, &lv_font_montserrat_48, 0);
   lv_obj_align(qs_vol_lbl, LV_ALIGN_CENTER, 0, 0);
 
-  lv_obj_t *cap = lv_label_create(scr);
-  lv_label_set_text(cap, "Volume");
-  lv_obj_set_style_text_color(cap, lv_color_make(160, 160, 180), 0);
-  lv_obj_align(cap, LV_ALIGN_CENTER, 0, 52);
+  qs_vol_cap = lv_label_create(scr);
+  lv_obj_align(qs_vol_cap, LV_ALIGN_CENTER, 0, 52);
 
   lv_obj_t *h = lv_label_create(scr);
   lv_label_set_text(h, "turn the ring  -  hold to go back");
@@ -18211,7 +18548,285 @@ static void qs_volume_open()
 
   qs_volume_show(cfg.audio_volume);
 }
+
+// ══════════════════════════════════════════════════════════════════════════════
+//  HOME CLOCK FACES (AMOLED)
+// ══════════════════════════════════════════════════════════════════════════════
+//  The home screen shows either the big digital time or the analog clock. Both
+//  are the same home: the four hold corners, BOOT, the shortcuts, the bell and
+//  the timer countdown work identically on either. The analog face is a plain
+//  full-panel object drawn by aclock_draw_cb() (the analog clock's own
+//  drawing, no canvas), sitting behind the labels and the invisible zones.
+//
+//  cfg.clock_face ([menu] clock_face = digital|analog) is the chosen face. It
+//  is switched by a hold on the upper-right quarter or the "Clock Face" row of
+//  the BOOT menu, and saved. The "analog clock" shortcut shows the analog face
+//  without saving it; going home (BOOT, a glance ending) restores the choice.
+//
+//  The 1.47" boards are unchanged: there the analog clock stays a screen of
+//  its own, whose hold opens the USB menu.
+static lv_obj_t   *home_analog_obj   = nullptr;
+static lv_timer_t *home_analog_timer = nullptr;
+static time_t      home_analog_last  = 0;
+
+// Something full-screen is open over the home clock: redrawing the face
+// underneath would only make LVGL repaint that screen every second.
+static bool home_covered()
+{
+  return overlay_cont || modal_cont || apps_cont || math_cont || qs_cont
+#if BOARD_HAS_USB_HID
+      || usb_modal_cont
+#endif
+      ;
+}
+
+// ── Complications ────────────────────────────────────────────────────────────
+//  Top strip (one row, centred): battery %, the alarm bell (as before: shown
+//  whenever an alarm is set) and a mute icon (only while muted). Bottom column:
+//  the date, then the timer countdown while it runs. Each of date / battery /
+//  mute is on per face ([menu] show_* = off|digital|analog|both, Settings ->
+//  Complications). On the analog face they sit inside the dial on dark pills.
+static lv_obj_t *home_strip     = nullptr;   // flex row: battery, bell, mute
+static lv_obj_t *home_bottom    = nullptr;   // flex column: date, timer
+static lv_obj_t *home_batt_lbl  = nullptr;
+static lv_obj_t *home_mute_lbl  = nullptr;
+static lv_obj_t *home_date_lbl  = nullptr;
+
+static inline bool comp_on(uint8_t mask) { return mask & (home_face_shown ? 2 : 1); }
+
+static void home_set_hidden(lv_obj_t *o, bool h)
+{
+  if (o && lv_obj_is_hidden(o) != h) lv_obj_set_hidden(o, h);
+}
+
+// Labels change only when their text does, so this is cheap to call often.
+// force: re-read battery and date now (face or setting just changed).
+static void home_comp_refresh(bool force)
+{
+  if (!home_strip) return;
+  static uint32_t batt_ms = 0;
+  static int last_pct = -1, last_yday = -1, last_chg = -1;
+
+  const bool b_on = comp_on(cfg.show_battery);
+  // Every 2 s: plugging in / out shows quickly (the PMIC reads are cheap)
+  if (b_on && (force || last_pct < 0 || millis() - batt_ms > 2000)) {
+    batt_ms = millis();
+    const int pct = battery_read_percent();
+    const int chg = BOARD_CHARGE_STATE();
+    if (pct != last_pct || chg != last_chg || force) {
+      last_pct = pct; last_chg = chg;
+      lv_label_set_text_fmt(home_batt_lbl, "%s%s %d%%",
+                            battery_charge_prefix(chg), battery_icon(pct), pct);
+      lv_color_t c = pct < 20 ? lv_color_make(255, 90, 90) : lv_color_make(190, 200, 220);
+      battery_charge_color(chg, &c);
+      lv_obj_set_style_text_color(home_batt_lbl, c, 0);
+    }
+  }
+  home_set_hidden(home_batt_lbl, !b_on);
+  home_set_hidden(home_mute_lbl, !(comp_on(cfg.show_mute) && !cfg.menu_sounds));
+
+  // Date: hidden until the clock holds a real time (cold boot before NTP)
+  const time_t now = time(nullptr);
+  const bool d_on = comp_on(cfg.show_date) && now > 1735689600UL;
+  if (d_on) {
+    struct tm tm; localtime_r(&now, &tm);
+    if (tm.tm_yday != last_yday || force) {
+      last_yday = tm.tm_yday;
+      char buf[24];
+      strftime(buf, sizeof(buf), "%a %d %b", &tm);   // "Mon 14 Dec"
+      lv_label_set_text(home_date_lbl, buf);
+    }
+  }
+  home_set_hidden(home_date_lbl, !d_on);
+
+  // The strip's pill is not drawn when nothing in it is showing
+  const bool any = !lv_obj_is_hidden(home_batt_lbl)
+                || !lv_obj_is_hidden(home_mute_lbl)
+                || (home_bell_lbl && !lv_obj_is_hidden(home_bell_lbl));
+  home_set_hidden(home_strip, !any);
+}
+
+static void home_analog_tick(lv_timer_t *)
+{
+  if (!home_covered()) home_comp_refresh(false);   // also while dark: right on wake
+  if (!home_analog_obj || home_face_shown != 1) return;
+  if (BOARD_DISPLAY_IS_OFF() || home_covered()) return;   // wake / closing repaint anyway
+  const time_t now_t = time(nullptr);
+  if (now_t == home_analog_last) return;
+  home_analog_last = now_t;
+  lv_obj_invalidate(home_analog_obj);
+}
+
+static lv_obj_t *home_flex(lv_flex_flow_t flow)
+{
+  lv_obj_t *c = lv_obj_create(lv_screen_active());
+  lv_obj_set_size(c, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+  lv_obj_set_style_bg_opa(c, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(c, 0, 0);
+  lv_obj_set_style_shadow_width(c, 0, 0);
+  lv_obj_set_style_pad_all(c, 0, 0);
+  lv_obj_set_scrollable(c, false);
+  lv_obj_set_clickable(c, false);
+  lv_obj_set_flex_flow(c, flow);
+  lv_obj_set_flex_align(c, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  return c;
+}
+
+static lv_obj_t *home_comp_label(lv_obj_t *parent, lv_color_t c)
+{
+  lv_obj_t *l = lv_label_create(parent);
+  lv_label_set_text(l, "");
+  lv_obj_set_style_text_font(l, &lv_font_montserrat_24, 0);
+  lv_obj_set_style_text_color(l, c, 0);
+  return l;
+}
+
+static void home_face_create()
+{
+  if (home_analog_obj) return;
+  home_analog_obj = lv_obj_create(lv_screen_active());
+  lv_obj_set_size(home_analog_obj, DISP_H_RES, DISP_V_RES);
+  lv_obj_set_pos(home_analog_obj, 0, 0);
+  lv_obj_set_style_bg_opa(home_analog_obj, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(home_analog_obj, 0, 0);
+  lv_obj_set_style_pad_all(home_analog_obj, 0, 0);
+  lv_obj_set_style_radius(home_analog_obj, 0, 0);
+  lv_obj_set_style_shadow_width(home_analog_obj, 0, 0);
+  lv_obj_set_scrollable(home_analog_obj, false);
+  lv_obj_set_clickable(home_analog_obj, false);          // the zones above take touches
+  lv_obj_add_event_cb(home_analog_obj, aclock_draw_cb, LV_EVENT_DRAW_MAIN, nullptr);
+  lv_obj_set_hidden(home_analog_obj, true);
+
+  // Complications. The bell and the timer countdown move into the strip /
+  // column, so the flex layout spaces them with the new items; their own
+  // show / hide code is unchanged (hidden children take no room).
+  home_strip = home_flex(LV_FLEX_FLOW_ROW);
+  lv_obj_set_style_pad_column(home_strip, 16, 0);
+  home_batt_lbl = home_comp_label(home_strip, lv_color_make(190, 200, 220));
+  if (home_bell_lbl) {
+    lv_obj_set_parent(home_bell_lbl, home_strip);
+    lv_obj_move_to_index(home_bell_lbl, 1);
+  }
+  home_mute_lbl = home_comp_label(home_strip, lv_color_make(255, 70, 70));
+  lv_label_set_text(home_mute_lbl, LV_SYMBOL_MUTE);
+
+  home_bottom = home_flex(LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_pad_row(home_bottom, 8, 0);
+  home_date_lbl = home_comp_label(home_bottom, lv_color_make(180, 200, 235));
+  if (home_timer_lbl) lv_obj_set_parent(home_timer_lbl, home_bottom);
+
+  // z-order, back to front: analog dial, digits, complications, touch zones
+  lv_obj_move_background(home_bottom);
+  lv_obj_move_background(home_strip);
+  lv_obj_move_background(home_time_lbl);
+  lv_obj_move_background(home_analog_obj);
+  // Polled 4x a second, redrawn once per new second (as aclock_refresh_cb)
+  home_analog_timer = lv_timer_create(home_analog_tick, 250, nullptr);
+}
+
+// Bell / countdown over the dial: a dark pill keeps them readable over the
+// hands and the minute sector; on the digital face they stay bare text.
+static void home_face_badge(lv_obj_t *l, bool analog)
+{
+  if (!l) return;
+  lv_obj_set_style_bg_color(l, lv_color_black(), 0);
+  lv_obj_set_style_bg_opa(l, analog ? LV_OPA_80 : LV_OPA_TRANSP, 0);
+  lv_obj_set_style_pad_hor(l, analog ? 12 : 0, 0);
+  lv_obj_set_style_pad_ver(l, analog ? 4 : 0, 0);
+  lv_obj_set_style_radius(l, 16, 0);
+}
+
+static void home_face_apply(uint8_t face)
+{
+  home_face_shown = face ? 1 : 0;
+  if (!home_analog_obj || !home_time_lbl) return;   // still on the splash: applied later
+  const bool analog = home_face_shown == 1;
+  lv_obj_set_hidden(home_analog_obj, !analog);
+  lv_obj_set_hidden(home_time_lbl, analog);
+  // Strip above / column below the centre: clear of the digits on the digital
+  // face, inside the dial (between the 12 / the 6 and the hub) on the analog.
+  const int top_gap = analog ? 70 : 92, bot_gap = analog ? 66 : 92;
+  if (home_strip) {
+    home_face_badge(home_strip, analog);            // one pill for the whole row
+    lv_obj_align(home_strip, LV_ALIGN_BOTTOM_MID, 0, -(DISP_V_RES / 2 + top_gap));
+  }
+  if (home_bottom) lv_obj_align(home_bottom, LV_ALIGN_TOP_MID, 0, DISP_V_RES / 2 + bot_gap);
+  home_face_badge(home_date_lbl, analog);
+  home_face_badge(home_timer_lbl, analog);
+  home_comp_refresh(true);
+  home_analog_last = time(nullptr);
+  lv_obj_invalidate(lv_screen_active());
+}
+
+static void home_face_toggle()
+{
+  cfg.clock_face = home_face_shown ? 0 : 1;   // the other one of what is on screen
+  save_config();
+  home_face_apply(cfg.clock_face);
+  Serial.printf("[CLOCK] Home face -> %s (saved)\n", cfg.clock_face ? "analog" : "digital");
+}
+
+// BOOT menu row: switch, and go home to show it
+static void qs_face_open()
+{
+  home_face_toggle();
+  go_home();
+}
+
+// ── Settings -> Complications ───────────────────────────────────────────────
+// One row per item; a tap cycles Off -> Digital -> Analog -> Both and saves.
+static const char *const COMP_VALS[4] = { "Off", "Digital", "Analog", "Both" };
+static struct { const char *label; uint8_t *val; } const COMP_ROWS[] = {
+  { LV_SYMBOL_BATTERY_FULL "  Battery %",  &cfg.show_battery },
+  { "Date",                               &cfg.show_date    },
+  { LV_SYMBOL_MUTE "  Mute icon",          &cfg.show_mute    },
+};
+static const int COMP_COUNT = sizeof(COMP_ROWS) / sizeof(COMP_ROWS[0]);
+
+static void comp_row_cb(lv_event_t *e)
+{
+  if (touch_was_swipe()) return;
+  const int i = (int)(intptr_t)lv_event_get_user_data(e);
+  uint8_t *v = COMP_ROWS[i].val;
+  *v = (*v + 1) & 3;
+  save_config();
+  lv_obj_t *row = lv_event_get_current_target_obj(e);
+  lv_obj_t *val = lv_obj_get_child(row, -1);          // the value label (sc_row)
+  if (val) lv_label_set_text(val, COMP_VALS[*v]);
+  home_comp_refresh(true);
+  menu_tone_hi();
+}
+
+static void qs_comp_open()
+{
+  lv_obj_t *scr = qs_new_screen();
+  qs_comp_on = true;
+  const int W = 330, H = 76;
+  lv_obj_t *lst = sc_list(scr, COMP_COUNT, H);
+  for (int i = 0; i < COMP_COUNT; i++)
+    sc_row(lst, W, H, COMP_ROWS[i].label, COMP_VALS[*COMP_ROWS[i].val & 3], false, comp_row_cb, i);
+  lv_obj_update_layout(lst);
+  qs_list_fx(lst);
+  qs_list_title(scr, LV_SYMBOL_LIST "  Complications");
+}
 #endif  // BOARD_HAS_QUICK_SETTINGS
+
+// See the declaration above run_scheduled_animation(). Every full-screen UI in
+// the sketch lives in one of these containers, so "none of them open" means
+// the home clock is what the user sees.
+static bool home_clock_visible()
+{
+  if (!home_time_lbl)          return false;   // still on the Hello / Salut splash
+  if (BOARD_DISPLAY_IS_OFF())  return false;   // AMOLED display off (pocket)
+  if (overlay_cont || modal_cont || apps_cont || math_cont) return false;
+#if BOARD_HAS_USB_HID
+  if (usb_modal_cont)          return false;   // USB carousel, macroPad
+#endif
+#if BOARD_HAS_QUICK_SETTINGS
+  if (qs_cont)                 return false;   // BOOT menu, dials, tuner, stopwatch, flashlight...
+#endif
+  return true;
+}
 
 static void home_screen_init(void)
 {
@@ -18295,7 +18910,13 @@ static void home_screen_init(void)
     const uint8_t ev = BOARD_DISPLAY_BUTTON_POLL();
     if (ev & BOARD_BTN_POWER_LONG) power_button_longpress();
     if (ev & BOARD_BTN_POWER_UP)   power_button_released();   // after: a release in the same read cancels
+#if BOARD_HAS_QUICK_SETTINGS
+    // BOOT click: home from anywhere; already on the home clock, it opens the
+    // Settings menu (as a hold does) instead of doing nothing
+    if (ev & BOARD_BTN_HOME) { if (home_clock_visible()) qs_menu_open_top(); else go_home(); }
+#else
     if (ev & BOARD_BTN_HOME)       go_home();
+#endif
 #if BOARD_HAS_QUICK_SETTINGS
     if (ev & BOARD_BTN_SETTINGS) { go_home(); qs_menu_open_top(); }
     // Button shortcuts ([shortcuts] in config.ini, Settings -> Shortcuts)
@@ -18635,6 +19256,17 @@ void setup()
   lv_display_set_color_format(disp, LV_COLOR_FORMAT_RGB565);
 #if BOARD_PANEL_NEEDS_EVEN_AREAS
   lv_display_add_event_cb(disp, panel_even_area_cb, LV_EVENT_INVALIDATE_AREA, nullptr);
+#endif
+#if BOARD_IS_AMOLED_175C
+  // Display off really stops rendering: LVGL resumes its refresh timer on
+  // every invalidation (its own REFR_REQUEST handler, added at creation, runs
+  // first); this one, added later, pauses it again while the panel is dark.
+  // Invalidated areas still pile up and are drawn on wake.
+  lv_display_add_event_cb(disp, [](lv_event_t *e) {
+    if (!amoled_disp_off) return;
+    lv_timer_t *t = lv_display_get_refr_timer((lv_display_t *)lv_event_get_target(e));
+    if (t) lv_timer_pause(t);
+  }, LV_EVENT_REFR_REQUEST, nullptr);
 #endif
 
   // ── v9 input driver ─────────────────────────────────────────────────────

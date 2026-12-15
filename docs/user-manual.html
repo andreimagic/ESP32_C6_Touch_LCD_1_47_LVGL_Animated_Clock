@@ -94,6 +94,7 @@
 
             <h3>4. Battery Screen (Lower-Right)</h3>
             <p>Shows real-time battery percentage, voltage, and raw ADC values. To power off the device, <strong>long-press</strong> on this screen to trigger a 5-second shutdown countdown.</p>
+            <p>On the round AMOLED a <strong>&#9889; charging indicator</strong> appears before the battery icon: green while charging, light blue when plugged in and full. (The 1.47" boards cannot sense their charger, so they show none.)</p>
         </section>
 
         <section id="carousel">
@@ -194,7 +195,7 @@
                     </thead>
                     <tbody>
                         <tr><td><strong>PWR</strong></td><td><strong>Click:</strong> display off / on (about 0.4&nbsp;s after the click). While dark, touches and BOOT are ignored and the screen stops drawing; an alarm or timer turns it back on.<br><strong>Double / triple click:</strong> shortcuts (below) &mdash; by default, with the screen off: double = show the time for 5&nbsp;s, triple = flashlight; with it on: double = start/stop the timer, triple = flashlight.</td><td><strong>Power off:</strong> &ldquo;Keep holding to power off&rdquo; and a 3&nbsp;s countdown. Let go to cancel. PWR turns it back on. (Holding 6&nbsp;s is the hardware power-off for a stuck clock.)</td></tr>
-                        <tr><td><strong>BOOT</strong></td><td>Back to the home clock from anywhere; on the home clock itself it opens the Settings menu. Double / triple click: shortcuts, if you assign them. Hold BOOT and click PWR: mute game sounds (default).</td><td>The <strong>Settings menu</strong>.</td></tr>
+                        <tr><td><strong>BOOT</strong></td><td>Back to the home clock from anywhere; on the home clock itself it opens the Settings menu. Double / triple click: shortcuts, if you assign them. Hold BOOT and click PWR: mute game sounds (default) &mdash; a small badge at 12 o'clock shows a red crossed-out speaker when muted. On the Volume dial a muted speaker is red; tap it to mute or unmute.</td><td>The <strong>Settings menu</strong>.</td></tr>
                     </tbody>
                 </table>
             </div>

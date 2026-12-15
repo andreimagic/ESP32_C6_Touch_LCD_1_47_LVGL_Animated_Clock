@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
-# .devcontainer/scripts/build-full-bin.sh <chip> <build-out-dir>
+# .devcontainer/scripts/build-full-bin.sh <chip> <build-out-dir> [variant]
+#
+# [variant] names the output file in place of <chip> when two boards share a
+# chip — firmware-<ver>-esp32s3-amoled175c-full.bin rather than a second
+# ...-esp32s3-full.bin. It defaults to <chip>, so existing callers are unchanged.
 #
 # Reproduces the "Collect release assets" step in .github/workflows/release.yml
 # for a single board, so a Codespace can produce the exact same
@@ -22,6 +26,7 @@ set -euo pipefail
 
 CHIP="${1:?usage: build-full-bin.sh <chip> <build-out-dir>   e.g. build-full-bin.sh esp32c6 build-out/esp32c6-lcd147}"
 BUILD_DIR="${2:?usage: build-full-bin.sh <chip> <build-out-dir>   e.g. build-full-bin.sh esp32c6 build-out/esp32c6-lcd147}"
+VARIANT="${3:-$CHIP}"
 
 FW=".github/scripts/fw-version.sh"
 SKETCH="$(bash "$FW" sketch-name)"
@@ -48,7 +53,7 @@ if [ "$STRAY" -ne 0 ]; then
 fi
 
 mkdir -p dist
-OUT="dist/firmware-${VERSION}-${CHIP}-full.bin"
+OUT="dist/firmware-${VERSION}-${VARIANT}-full.bin"
 head -c "$CUT" "$MERGED" > "$OUT"
 
 echo "Wrote ${OUT}"

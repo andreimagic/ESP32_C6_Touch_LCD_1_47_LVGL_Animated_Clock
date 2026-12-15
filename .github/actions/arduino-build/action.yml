@@ -31,6 +31,21 @@ inputs:
   fastimu-version:
     required: true
     description: FastIMU library version, or "latest".
+  extra-libraries:
+    description: >-
+      Space-separated "Name@version" list of additional libraries this board
+      alone needs (the AMOLED board's SensorLib and XPowersLib). Empty for the
+      LCD boards, which therefore build exactly as before.
+    required: false
+    default: ""
+  build-flags:
+    description: >-
+      Extra preprocessor flags for this board, e.g. -DBOARD_AMOLED_175C=1 to
+      pick a board variant the chip alone cannot identify. Passed through
+      compiler.c/cpp.extra_flags, which the ESP32 core leaves empty, so the
+      core's own build.extra_flags (USB mode, CDC on boot) are untouched.
+    required: false
+    default: ""
   arduino-cli-version:
     description: >-
       arduino-cli version. Pinned to an exact stable release ("1.x"-style
@@ -93,7 +108,7 @@ runs:
         path: |
           ~/.arduino15
           ~/Arduino/libraries
-        key: arduino-${{ runner.os }}-core${{ inputs.core-version }}-lvgl${{ inputs.lvgl-version }}-gfx${{ inputs.gfx-version }}-imu${{ inputs.fastimu-version }}
+        key: arduino-${{ runner.os }}-core${{ inputs.core-version }}-lvgl${{ inputs.lvgl-version }}-gfx${{ inputs.gfx-version }}-imu${{ inputs.fastimu-version }}${{ inputs.extra-libraries != '' && format('-libs {0}', inputs.extra-libraries) || '' }}
 
     - name: Install ESP32 core
       shell: bash
@@ -116,6 +131,7 @@ runs:
         LVGL_VERSION: ${{ inputs.lvgl-version }}
         GFX_VERSION: ${{ inputs.gfx-version }}
         FASTIMU_VERSION: ${{ inputs.fastimu-version }}
+        EXTRA_LIBRARIES: ${{ inputs.extra-libraries }}
       run: |
         arduino-cli lib update-index
         install_lib() {
@@ -128,6 +144,9 @@ runs:
         install_lib "lvgl"                    "$LVGL_VERSION"
         install_lib "GFX Library for Arduino" "$GFX_VERSION"
         install_lib "FastIMU"                 "$FASTIMU_VERSION"
+        for spec in $EXTRA_LIBRARIES; do
+          install_lib "${spec%@*}" "${spec#*@}"
+        done
 
     # LVGL 9.x resolves its config in this order:
     #   1. LV_CONF_PATH
@@ -160,6 +179,7 @@ runs:
       env:
         FQBN: ${{ inputs.fqbn }}
         PARTITIONS: ${{ inputs.partitions }}
+        BUILD_FLAGS: ${{ inputs.build-flags }}
         OUTPUT_DIR: ${{ inputs.output-dir }}
         LOG_FILE: ${{ inputs.log-file }}
       run: |
@@ -168,6 +188,10 @@ runs:
         if [ -n "$PARTITIONS" ]; then
           while IFS= read -r p; do props+=(--build-property "$p"); done \
             < <(bash .github/scripts/partition-props.sh "$PARTITIONS")
+        fi
+        if [ -n "$BUILD_FLAGS" ]; then
+          props+=(--build-property "compiler.c.extra_flags=$BUILD_FLAGS"
+                  --build-property "compiler.cpp.extra_flags=$BUILD_FLAGS")
         fi
         arduino-cli compile \
           --fqbn "$FQBN" \

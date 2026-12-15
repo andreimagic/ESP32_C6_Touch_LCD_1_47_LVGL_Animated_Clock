@@ -125,6 +125,8 @@ jobs:
           lvgl-version: ${{ matrix.lvgl-version }}
           gfx-version: ${{ matrix.gfx-version }}
           fastimu-version: ${{ matrix.fastimu-version }}
+          extra-libraries: ${{ matrix.extra-libraries }}
+          build-flags: ${{ matrix.build-flags }}
           output-dir: build-out
 
       - name: Report size
@@ -157,8 +159,8 @@ jobs:
         id: fullbin
         run: |
           set -euo pipefail
-          bash .devcontainer/scripts/build-full-bin.sh "${{ matrix.chip }}" build-out
-          FILE="$(ls dist/*-"${{ matrix.chip }}"-full.bin)"
+          bash .devcontainer/scripts/build-full-bin.sh "${{ matrix.chip }}" build-out "${{ matrix.variant || matrix.chip }}"
+          FILE="$(ls dist/*-"${{ matrix.variant || matrix.chip }}"-full.bin)"
           echo "name=$(basename "$FILE" .bin)" >> "$GITHUB_OUTPUT"
           {
             echo ""

@@ -2,7 +2,7 @@
 
 ### 👉 **[Flash your clock from the browser](https://andreimagic.github.io/ESP32_C6_Touch_LCD_1_47_LVGL_Animated_Clock/flash.html)**
 
-Plug in over USB, pick **Stable** or **Edge**, click **Install** — it detects whether you've got the **ESP32-C6** or the **ESP32-S3** and flashes the matching image automatically. Works in **Chrome, Edge, or Firefox 151+** on desktop — Safari still doesn't support WebSerial. No download, no toolchain, no manual flash offsets.
+Plug in over USB, pick your board — **Touch LCD 1.47"** (ESP32-C6 or ESP32-S3, detected automatically) or **Touch AMOLED 1.75C** — pick **Stable** or **Edge**, click **Install**. Works in **Chrome, Edge, or Firefox 151+** on desktop — Safari still doesn't support WebSerial. No download, no toolchain, no manual flash offsets.
 
 ---
 
@@ -12,16 +12,18 @@ Plug in over USB, pick **Stable** or **Edge**, click **Install** — it detects 
 
 [![Watch Demo](https://img.youtube.com/vi/FQkz1KrQX3I/0.jpg)](https://youtu.be/FQkz1KrQX3I)
 
-# ESP32-C6 / ESP32-S3 Touch LCD 1.47" — LVGL Animated Clock
+# ESP32-C6 / ESP32-S3 Touch LCD 1.47" & ESP32-S3 Touch AMOLED 1.75C — LVGL Animated Clock
 
 [![GitHub](https://img.shields.io/badge/github-andreimagic%2FESP32__C6__Touch__LCD__1__47__LVGL__Animated__Clock-blue?logo=github)](https://github.com/andreimagic/ESP32_C6_Touch_LCD_1_47_LVGL_Animated_Clock)
 [![Build](https://github.com/andreimagic/ESP32_C6_Touch_LCD_1_47_LVGL_Animated_Clock/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/andreimagic/ESP32_C6_Touch_LCD_1_47_LVGL_Animated_Clock/actions/workflows/build.yml)
 [![Release](https://img.shields.io/github/v/release/andreimagic/ESP32_C6_Touch_LCD_1_47_LVGL_Animated_Clock)](https://github.com/andreimagic/ESP32_C6_Touch_LCD_1_47_LVGL_Animated_Clock/releases/latest)
 [![Flash in browser](https://img.shields.io/badge/⚡_flash-in%20your%20browser-ffa552)](https://andreimagic.github.io/ESP32_C6_Touch_LCD_1_47_LVGL_Animated_Clock/flash.html)
 
-A smart animated clock for kids that runs on **two Waveshare 1.47" touch boards — the ESP32-C6 and the ESP32-S3** — driven by **LVGL v9**. Displays the time in a large custom font, plays animated GIF emotions on a schedule, sounds configurable buzzer alarms, runs a countdown timer, adjusts brightness by swipe (or tilt, where an IMU is fitted), hosts a full apps menu with ASCII mini-games, and supports deep-sleep power-off — all configured from a plain `config.ini`, no recompile needed.
+A smart animated clock for kids that runs on **three Waveshare touch boards — the ESP32-C6 and ESP32-S3 Touch LCD 1.47", and the round ESP32-S3 Touch AMOLED 1.75C** — driven by **LVGL v9**. Displays the time in a large custom font, plays animated GIF emotions on a schedule, sounds configurable buzzer alarms, runs a countdown timer, adjusts brightness by swipe (or tilt, where an IMU is fitted), hosts a full apps menu with ASCII mini-games, and supports deep-sleep power-off — all configured from a plain `config.ini`, no recompile needed.
 
-One sketch builds for both boards. The target is detected at compile time and every pin, bus and capability difference is resolved in [`board_config.h`](board_config.h) — see [Board Abstraction](#board-abstraction-board_configh). Storage is chosen at boot: an SD card if one is mounted, otherwise the internal FFat partition on either board.
+One sketch builds for all three boards. The target is detected at compile time and every pin, bus and capability difference is resolved in [`board_config.h`](board_config.h) — see [Board Abstraction](#board-abstraction-board_configh). Storage is chosen at boot: an SD card if one is mounted, otherwise the internal FFat partition on the LCD boards; the AMOLED uses LittleFS on internal flash.
+
+**New in v4.0.0 — the round AMOLED.** The [ESP32-S3 Touch AMOLED 1.75C](#esp32-s3-touch-amoled-175c-third-target) becomes a pocket watch: round layouts for the clock, menus and the Metronome, ToneQuest and Fighter Jet; a BOOT-button settings menu with a volume dial; pocket-safe touch (holds, not taps); a real power-off; assignable **button shortcuts** (PWR / BOOT double and triple clicks); a **guitar tuner** on the board's microphones; and an Apple-Watch-style **flashlight**. The 1.47" boards gain chip temperatures on the battery screen, a live-sweeping analog clock, new Fighter Jet sounds, and scheduled animations that never open over an app or menu.
 
 ---
 
@@ -38,7 +40,16 @@ One sketch builds for both boards. The target is detected at compile time and ev
 | **Countdown timer** | Set HH:MM in the carousel, live `MM:SS` on clock face, `timer_animation.gif` on completion |
 | **Animation priority** | Alarm and timer always evict any running scheduled animation before playing |
 | **Emotion tilt** | While the smile GIF plays (upper-left tap), tilt the device to change emotion in real-time _(C6 only — needs an IMU)_ |
-| **Dual-board support** | One sketch builds for both the ESP32-C6 and the ESP32-S3; pins, buses and capabilities resolved in `board_config.h` |
+| **Three-board support** | One sketch builds for the ESP32-C6 and ESP32-S3 Touch LCD 1.47" and the ESP32-S3 Touch AMOLED 1.75C; pins, buses and capabilities resolved in `board_config.h` |
+| **Round AMOLED layouts** *(AMOLED)* | 466×466 round screens on true black, so only content lights up: home clock, analog clock, status, battery, settings, apps menu, USB menus; round-native Metronome, ToneQuest and Fighter Jet; other games scaled to the largest rectangle that fits the circle |
+| **Stopwatch** *(AMOLED)* | Hundredths, laps and reset; PWR starts and stops it while it is open |
+| **Settings menu** *(AMOLED)* | Hold BOOT: a scrolling round list with Clock, Clock Face, Complications, Timer, Stopwatch, Alarm, WiFi, USB Options, Volume, Metronome, Guitar Tuner, Shortcuts and Flashlight |
+| **Volume dial** *(AMOLED)* | Full-screen round dial for the speaker, saved as `[audio] volume`. While muted the speaker turns red and crossed out — tap it to mute / unmute |
+| **Pocket-safe touch** *(AMOLED)* | No single-tap actions on the home or analog clock — holds only — so a pocket cannot press anything; PWR turns the display off with rendering paused and touch ignored |
+| **Guitar tuner** *(AMOLED)* | Chromatic tuner on the board's two microphones (ES7210): note, cents arc, frequency, nearest string of standard tuning |
+| **Flashlight** *(AMOLED)* | Apple-Watch-style: steady white, flashing white or red, swipe to change, dims when facing you; PWR triple-click opens it even from a dark screen |
+| **Button shortcuts** *(AMOLED)* | PWR double/triple click (screen off and on), BOOT double/triple click and BOOT+PWR, each assignable to one of 18 actions — time glance, timer, alarm, mute, WiFi, flashlight, apps, macroPad… — with feedback tones for the screen-off ones |
+| **Real power-off** *(AMOLED)* | Hold PWR: "keep holding" countdown, then the AXP2101 cuts every rail; the time is restored at power-on |
 | **Carousel settings** | Long-press → swipe through Clock / Timer / Alarm / WiFi settings |
 | **Clock editor** | Sets HH:MM **and** DD/MON/YYYY — full date+time offline, no WiFi needed |
 | **Brightness schedule** | Auto-dims at 19:00 → 19:30 → 20:00, brightens at 06:00 → 07:00 |
@@ -50,9 +61,10 @@ One sketch builds for both boards. The target is detected at compile time and ev
 | **DST-aware timezone** | POSIX `tz` string in `config.ini` handles daylight saving automatically forever |
 | **RTC persistence** | Hourly timestamp log on SD card (`/last_seen.txt`) restores time on cold boot without WiFi |
 | **Status screen** | Today's date in the title, WiFi SSID/mode, NTP sync state, current brightness |
-| **Battery monitor** | Live percentage, voltage, ADC raw — with LiPo discharge curve |
+| **Analog clock** | Upper-right quarter: dial with filled minute sector and a seconds arc that sweeps live, redrawn every second |
+| **Battery monitor** | Live percentage, voltage, ADC raw — with LiPo discharge curve; plus chip temperatures: CPU (all boards), IMU/Board (C6, AMOLED), charger PMIC (AMOLED). These are chip temperatures, warmer than the room; there is no battery thermistor. AMOLED: a ⚡ charging indicator (green while charging, light blue on USB when full) here and in the battery complication; the 1.47" boards' charger has no status line to the ESP32, so they cannot show one |
 | **Battery warning** | Clock text turns orange ≤ 25%, red ≤ 10%; auto-poweroff countdown at ≤ 10% |
-| **Software power-off** | Long-press battery screen → 5 s countdown → deep sleep; RESET button to wake |
+| **Deep sleep** | Long-press battery screen → 5 s countdown → deep sleep; RESET button (AMOLED: BOOT) or the alarm wakes it. AMOLED also has a real power-off on PWR |
 | **Alarm auto-wake** | In WiFi mode, device wakes from deep sleep 5 min before alarm to allow NTP sync; in AP/Off mode it wakes right at alarm time instead (no sync possible, no point burning battery early) |
 | **Alarm drift warning** | If the alarm fires with no reliable time source — AP/Off mode, or WiFi mode where NTP never landed — it still always sounds, but swaps the GIF for a plain text warning telling you to check another clock |
 | **Apps menu** | Long-press the smile GIF → math challenge gate → games carousel with Rock Paper Scissors, Dice, Coin Flip, Metronome, Tennis Letters, Letters Rain, Snake Letters, Bingo!, ToneQuest, Fighter Jet and Math. Right? |
@@ -63,13 +75,13 @@ One sketch builds for both boards. The target is detected at compile time and ev
 | **Tennis Letters** | Breakout-style ASCII game with Easy and Hard modes. Catch cycling letters (a-z); Hard mode lets paddle impact position and movement steer the ball. Separate high scores per mode |
 | **Letters Rain** | Falling-letters ASCII game in two modes: **Alphabet** — catch the target letter (A→Z) with a gyro-controlled paddle — and **Words** — catch a word's letters in order. Wrong catches shrink the paddle; `+` / `-` modify its size; `*` restores the default. Miss the target letter and the game ends. Alphabet's last score and Words' best saved to `config.ini` |
 | **Snake Letters** | Classic snake ASCII game in two modes: **Alphabet** — steer using tilt to eat a-z in order — and **Words** — catch the letter missing from a word (`d_g`). Avoid distraction letters and manage length with modifiers. Each mode's high score is persisted to `config.ini` |
-| **Fighter Jet** | Tilt- or joystick-controlled aerial combat: turn, fire, brake, survive escalating enemy rounds and use a healing shield |
+| **Fighter Jet** | Tilt- or joystick-controlled aerial combat: turn, fire, brake, survive escalating enemy rounds and use a healing shield. Sounds after the author's Game Boy Color port: a start jingle, a noise boom and jingle for kills, round and shield jingles, a noise crunch for hits taken, a high ping for hits the shield absorbed, and game-over / new-best tunes after the explosion. The AMOLED plays real noise and fading notes; the 1.47" buzzers play the nearest plain tones. Guns are silent |
 | **Math. Right?** | Quick-fire arithmetic: is the sum on screen right or wrong? Swipe right or left (or tilt on the C6, or push the joystick on the S3) before the countdown runs out. Easy (+ −) and Hard (adds × ÷) modes with separate best scores. Works on both boards |
 | **KY-023 joystick** *(S3)* | Optional module on the expansion header restores the tilt games and can control the USB mouse while the smile GIF is open. Off by default and claims no pins until enabled — see [KY-023 Joystick](#ky-023-joystick-s3-only) |
 | **Bingo!** | On-device 1–90 number caller. Tap or tilt to draw a ball with a cycling reveal animation and buzzer; long-press the circle for a history popup of every number called. No repeats — powered by a fresh Fisher-Yates shuffle each game |
 | **Printable Bingo tickets** | Web Configuration page links to `/bingo` — a self-contained, in-browser generator for UK/housie-style 3×9 ticket sheets (1–90) to pair with the on-device caller. Fresh tickets every load, no PIN needed |
 | **Gyro shake/tilt trigger** | While playing RPS or Dice, physically shaking the device (ΔaccelZ > 1.8 g) or tilting it hard sideways (accelY > 1.0 g) restarts the game — no tap needed |
-| **Metronome** | Full-screen BPM metronome (60–240 BPM) with hardware-timer accuracy, visual beat dots, time-signature selector (2/4, 3/4, 4/4), and distinct hi/lo tones for downbeat vs weak beats |
+| **Metronome** | Full-screen BPM metronome (60–240 BPM) with hardware-timer accuracy, visual beat dots, time-signature selector (2/4, 3/4, 4/4), and distinct hi/lo tones for downbeat vs weak beats. On the AMOLED a round BPM dial, and it opens from the BOOT menu too |
 | **Apps sounds** | Melody on correct math answer, failure tune on wrong; beeps during animations; toggleable. Metronome always sounds regardless of this toggle |
 | **Birthday Easter egg** | If today matches any date in the `[birthdays]` list, both the Alarm and Timer play the **Happy Birthday** melody and show `happybirthday.gif` instead of their normal GIF — fully transparent to the user |
 | **SD card config** | All settings in `/config.ini` — no recompile needed |
@@ -195,16 +207,283 @@ design rather than a board that builds and then misbehaves.
 
 Besides the pins above it exposes the capability flags the firmware branches on:
 
-| Macro | C6 | S3 | Meaning |
-|---|---|---|---|
-| `BOARD_HAS_IMU` | 1 | 0 | A QMI8658 is fitted (tilt features compile in) |
-| `BOARD_HAS_JOYSTICK` | 0 | 1 | A KY-023 can stand in for the missing IMU (joystick driver and the Extra Games setting compile in) |
-| `BOARD_HAS_INTERNAL_FS` | 1 | 1 | An FFat partition exists to fall back to |
-| `BOARD_SD_SHARES_LCD_BUS` | 1 | 0 | The card and panel share one SPI bus |
-| `BOARD_NEW_LCD_BUS()` | `Arduino_HWSPI` | `Arduino_ESP32SPI` on HSPI | Expands to the right bus constructor |
-| `BOARD_NAME` | `"ESP32-C6-Touch-LCD-1.47"` | `"ESP32-S3-Touch-LCD-1.47"` | Printed in the boot log |
+| Macro | C6 | S3 | AMOLED 1.75C | Meaning |
+|---|---|---|---|---|
+| `BOARD_HAS_IMU` | 1 | 0 | 1 | A QMI8658 is fitted (tilt features compile in) |
+| `BOARD_HAS_JOYSTICK` | 0 | 1 | 0 | A KY-023 can stand in for the missing IMU (joystick driver and the Extra Games setting compile in) |
+| `BOARD_HAS_SD` | 1 | 1 | 0 | A TF slot exists |
+| `BOARD_HAS_INTERNAL_FS` | 1 | 1 | 0 | An FFat partition exists to fall back to |
+| `BOARD_HAS_LITTLEFS` | 0 | 0 | 1 | Storage is LittleFS on internal flash |
+| `BOARD_HAS_PMIC` | 0 | 0 | 1 | AXP2101 power-management IC (battery voltage) |
+| `BOARD_HAS_SPEAKER` | 0 | 0 | 1 | ES8311 codec + amp instead of a passive buzzer |
+| `BOARD_HAS_EXT0_WAKEUP` | 0 | 0 | 1 | BOOT button also wakes the board from deep sleep |
+| `BOARD_SD_SHARES_LCD_BUS` | 1 | 0 | 0 | The card and panel share one SPI bus |
+| `BOARD_NEW_LCD_BUS()` | `Arduino_HWSPI` | `Arduino_ESP32SPI` on HSPI | `Arduino_ESP32QSPI` | Expands to the right bus constructor |
+| `BOARD_NEW_LCD_DRIVER(bus)` | `Arduino_ST7789` | `Arduino_ST7789` | `Arduino_CO5300` | Expands to the right panel driver |
+| `BOARD_NAME` | `"ESP32-C6-Touch-LCD-1.47"` | `"ESP32-S3-Touch-LCD-1.47"` | `"ESP32-S3-Touch-AMOLED-1.75C"` | Printed in the boot log |
 
-Adding a third board means adding one `#elif` block here — not touching the
+The sketch reaches the hardware through a handful of hook macros —
+`BOARD_BUZZER_WRITE/FREQ`, `BOARD_SET_BACKLIGHT`, `BOARD_BATTERY_MV`,
+`BOARD_TOUCH_INIT`, `BOARD_DISPLAY_SLEEP` and friends. On the two LCD boards
+each one expands to exactly the `ledcWrite()` / `analogReadMilliVolts()` /
+`bsp_touch_init()` call the sketch used to make inline, so those builds are
+unchanged; the AMOLED board points them at `board_amoled_drivers.h`.
+
+### ESP32-S3-Touch-AMOLED-1.75C (third target)
+
+A 466×466 round AMOLED version of the clock. Everything above the hardware
+layer — alarms, timer, games, web server, config, NTP, GIFs, birthday mode — is
+the same code.
+
+| | S3 Touch LCD 1.47 | S3 Touch AMOLED 1.75C |
+|---|---|---|
+| Display | ST7789 SPI IPS 172×320 | CO5300 QSPI AMOLED 466×466 round |
+| Touch | AXS5106L | CST9217 |
+| IMU | none | QMI8658 — **all tilt features work** |
+| Storage | microSD + FFat | LittleFS on internal flash (no TF slot) |
+| Battery | ADC through a ÷3 divider | AXP2101 PMIC |
+| Sound | passive buzzer on GPIO5 | ES8311 codec + NS4150B amp + speaker |
+| Wake from sleep | alarm timer, RESET | alarm timer, **BOOT** (there is no RESET key) |
+| Buttons | BOOT, RESET | **BOOT** (home / settings menu), **PWR** (display, flashlight, power-off) |
+| Microphones | none | 2 × MEMS on an ES7210 ADC — guitar tuner |
+
+You can find the board on [Waveshare's wiki](https://www.waveshare.com/wiki/ESP32-S3-Touch-AMOLED-1.75C).
+
+**How the screen is used.** LVGL drives the whole 466×466 circle. These
+screens have round layouts that fill it:
+
+| Screen | Round layout |
+|---|---|
+| Home clock | 136 px digits across the middle, alarm bell above, running timer below; the four touch zones are the four quarters of the circle (opened with a hold — see *Pocket-safe touch*) |
+| Emotion / alarm GIFs | the same 160×86 files, scaled 2.75× to 440×236 |
+| Analog clock | 424 px dial |
+| Status, battery | 24 px text, rows kept inside the curve |
+| WiFi details, shutdown, alarm warning | enlarged popups |
+| Clock / Alarm / WiFi editors (from the BOOT menu) | the 320×172 layout scaled 1.35× about the centre, with 64 px editor digits and 24 px text |
+| Timer editor | round-native, with **seconds**: hours and minutes are rollers you slide up and down, seconds are a 270° ring round the rim (clockwise = more), and a *Ready! / Not yet* button at the bottom; hold to save, and Ready! starts the countdown |
+| Apps menu (games list) and the math gate in front of it | same 1.35× layout, 32 px titles, 24 px text |
+| Metronome | whole disc on true black: a 270° BPM dial round the rim (clockwise = faster), big BPM with − / + either side, beat lamps, START/STOP, and the 2/4 · 3/4 · 4/4 picker in the ring's open bottom |
+| ToneQuest | the field is the whole disc: the ball rolls inside a circular wall and the four domes glow on the rim at the compass points; touching the rim anywhere counts, the dominant direction picks the dome |
+| Fighter Jet | the 160×73 game grid drawn at 3× and centred, with the sky and ground carried on to the rim; minimap in the sky above the compass, health / round / shield in the ground below |
+| Other games (RPS, Dice, Coin, Tennis Letters, Letters Rain, Snake Letters, Bingo!, Math. Right?) | the 320×172 screen scaled up 1.26× to 402×216 (same aspect), the largest size at which all four corners stay inside the circle |
+| USB carousel (USB Mode, macroPad), the USB-mode editor, macroPad's script list, countdown and typing progress | the same 1.35× layout on true black, 24 px text |
+
+Everything else — a few remaining screens — is still
+laid out in 320×172 coordinates. Those screens open in a
+320×172 frame centred on a black panel, exactly as they look on the 1.47"
+boards (same physical size at ~266 ppi). A tap or long-press on the black
+margin around the frame acts on the open screen, so "tap to close" and
+"long-press to go back" work from anywhere. They can be given round layouts
+one at a time with the toolkit in the sketch: `RUI(lcd, round)` for a value
+that differs per board, `RX/RY/RS/RXR/RYB` to map a 320×172 coordinate onto
+the circle (identity on the LCD boards), `se_zone_r()` for tap zones, and
+`lv_screen_active()` instead of `ui_parent()` (the legacy stage) for the
+parent.
+
+**Buttons.**
+
+| Button | Short press | Hold 1.5 s |
+|---|---|---|
+| **PWR** | display off/on, 0.4 s after the click (it waits to see whether more clicks follow); **double / triple click** = shortcuts (below) — the clock keeps running, rendering pauses and touches and BOOT are ignored while dark, an alarm or timer turns it back on; PWR is the only button that turns it back on (pocket-watch use) | **real power-off** — "Keep holding to power off" and a 3 s countdown; let go to cancel, keep holding (about 4.5 s in all) and the power chip cuts everything; PWR turns it back on |
+| **BOOT** | back to the home clock from any screen (an open editor is left without saving; a ringing alarm is acknowledged); already on the home clock, it opens the settings menu — only while the display is on; double / triple click = shortcuts, if assigned | settings menu — only while the display is on |
+
+Holding PWR for 6 s is the PMIC's own hard power-off, for a hung firmware.
+BOOT also wakes the board from deep sleep.
+
+**Power off vs. deep sleep** (AMOLED).
+
+| | Power off (hold PWR) | Deep sleep (hold the battery screen) |
+|---|---|---|
+| Battery drain | next to nothing — every rail is off | small, but the rails stay up |
+| Wakes with | PWR | the alarm, or BOOT |
+| Alarm | **does not ring** (the popup warns when one is set) | rings |
+| Time of day | restarts from the moment it went off, until NTP corrects it | kept |
+
+There is no separate clock chip, so after a power-off the time restarts from
+when it went off (stored once per power-off). With WiFi in `wifi` mode NTP
+fixes it within seconds; in AP or OFF mode set it by hand. At critical battery
+the AMOLED powers off for real instead of sleeping.
+
+**Pocket-safe touch** (AMOLED). Carried as a pocket watch, the glass gets
+brushed and pressed, so on this board nothing on the home clock or the analog
+clock reacts to a tap:
+
+| Where | LCD boards | AMOLED |
+|---|---|---|
+| Home clock, a quarter of the screen | tap opens it (smile GIF, analog clock, status, battery) | **hold** opens it; upper-right **switches the clock face** (digital ↔ analog) |
+| Home clock, hold anywhere | settings carousel (CLOCK / TIMER / ALARM / WiFi) | opens that quarter's screen; the settings are in the BOOT menu |
+| Analog clock | a screen of its own: tap = back, hold = USB carousel | a **home face**, not a separate screen: the same four hold corners, bell and timer countdown as the digital face; USB is in the BOOT menu |
+
+**Settings menu** (AMOLED: hold BOOT). A list that scrolls and snaps the
+nearest row to the centre of the circle:
+
+| Row | Opens |
+|---|---|
+| Clock, Timer, Alarm | their editors, as in the old carousel; hold saves |
+| Face: *Digital / Analog* | switches the home clock face and goes home to show it; saved as `[menu] clock_face` |
+| Complications | Battery %, Date and Mute icon on the home faces — tap a row to cycle Off / Digital / Analog / Both; saved as `[menu] show_battery`, `show_date`, `show_mute` |
+| Stopwatch | start / stop, laps and reset (below) |
+| WiFi: *mode* | the WiFi mode editor; hold applies |
+| USB Options | the USB carousel (USB mode, macroPad) |
+| Volume | a full-screen dial — drag clockwise for louder, with a tick every 5 %; saved as `[audio] volume` when you lift your finger. While muted the speaker icon is red and crossed out and the caption says so; **tap the speaker** to mute / unmute |
+| Metronome | the Metronome app directly (no math gate) |
+| Guitar Tuner | a chromatic tuner on the board's microphones (below) |
+| Shortcuts | assign the button shortcuts (below) |
+| Flashlight | the whole panel as a light (below); also a PWR triple-click by default |
+
+A hold goes back one level (screen → menu → home) and the menu reopens on the
+row you came from; BOOT goes home from anywhere.
+
+**Stopwatch** (AMOLED). Minutes, seconds and hundredths (hours once it
+passes an hour), with an orange ring that sweeps once a minute. **Start /
+Stop** on screen or with **PWR**: while the stopwatch is open, PWR belongs to
+it — each click starts or stops at once, timed where the click is seen, and
+the display cannot be switched off. **Lap** while running records a lap (the
+last three are listed); the same button is **Reset** when stopped. Leave the
+screen (hold, or BOOT) and PWR is the display button again; the stopwatch
+keeps running in the background and is still going when you come back, but a
+reboot or power-off clears it. Also a shortcut action: `stopwatch`.
+
+**Button shortcuts** (AMOLED). Seven slots, each set to one action in
+*Settings → Shortcuts* (pick a slot, then an action) or in `config.ini`:
+
+| Slot | `[shortcuts]` key | Default |
+|---|---|---|
+| PWR ×2, screen off | `pwr2_dark` | `glance` — time for 5 s, then dark again |
+| PWR ×3, screen off | `pwr3_dark` | `flashlight` |
+| PWR ×2, screen on | `pwr2_on` | `timer` — start / stop with the last duration |
+| PWR ×3, screen on | `pwr3_on` | `flashlight` |
+| BOOT ×2 | `boot2` | `none` |
+| BOOT ×3 | `boot3` | `none` |
+| hold BOOT + click PWR | `boot_pwr` | `mute` |
+
+Actions: `none`, `glance`, `analog` (the analog face until you go home), `battery`, `timer`
+(start/stop), `stopwatch`, `alarm` (on/off), `mute` (game and menu sounds on/off — alarms
+always ring), `wifi` (off ↔ the previous mode), `sleep` (the usual deep-sleep
+countdown), `flashlight`, `metronome` (opens it ticking at the last BPM),
+`tuner`, `volume`, `dice`, `coin`, `bingo`, `smile` (smile GIF; on a USB HID
+persona the jiggler runs while it is open), `macro` (macroPad — straight to
+the countdown of `macro_script = <name>` if set, else the script list).
+
+- The quiet actions (timer, alarm, mute, wifi) leave the display as it is and
+  answer with a tone: rising = on / started, falling = off / stopped, a low
+  note = nothing to do (no timer duration set). These tones play even with
+  sounds muted. If the speaker amplifier has gone to sleep it is woken first,
+  so the tone starts about 250 ms late rather than being lost.
+- `mute` also pops up a small round badge at 12 o'clock for a moment: a red
+  crossed-out speaker when muted, a white speaker when sound is back.
+- From a dark screen, `glance`, `analog` and `battery` light it for 5–8 s
+  and go back to dark unless you touch it.
+- Apps opened by a shortcut skip the math gate, and holding to exit goes home.
+- An unassigned PWR double / triple click acts as one click (display on/off).
+  An unassigned BOOT double / triple click goes home.
+- **Speed:** PWR on/off always waits 0.4 s for a possible second click. BOOT
+  only waits when `boot2` or `boot3` is assigned; with both `none` (the
+  default) BOOT goes home instantly.
+- The BOOT+PWR combo needs the PWR click within 1.5 s of pressing BOOT
+  (after that BOOT opens Settings). Holding both is still download mode.
+
+**Flashlight** (AMOLED). Modelled on the Apple Watch's: the round panel lit
+edge to edge in one of three modes — steady white, flashing white (2 Hz),
+steady red — chosen by swiping left / right (dots at the bottom show which,
+for a moment). It runs at full brightness when the screen points away from
+you and dims to about 35 % when it faces up at you, like the watch when you
+turn your wrist back. Swipe down or hold to turn it off; your normal
+brightness comes back. Open it from the Settings menu (last row), or with a
+shortcut — by default **triple-click PWR**, with the display on or off, e.g.
+in a pocket. From a dark screen, turning it off (swipe down, hold, a single
+PWR click or the shortcut again) returns to dark. The last mode used is remembered until reboot.
+
+**Guitar tuner** (AMOLED). The board's two microphones (ES7210 ADC, 16 kHz)
+feed a YIN pitch detector that runs only while the tuner is open — about
+2–3 ms of maths every 32 ms on core 0. The screen shows the nearest note and
+octave (chromatic, A4 = 440 Hz), a cents arc across the top (−50…+50, green
+within 5, amber within 15), the frequency, and which string of standard
+tuning (E A D G B E) you are nearest. It reads from about 61 Hz to 444 Hz —
+low E to high E with room for a string that is far out. Hold the device near
+the soundhole and pluck one string at a time; hold (or BOOT) to leave.
+
+**Flashing the AMOLED.** This board has no RESET key, and the ESP32-S3 only
+reads BOOT at a real power-on — waking from sleep with BOOT held just starts
+the firmware again. Two ways into USB download mode:
+
+1. **Firmware running (screen on):** hold **BOOT**, then also hold **PWR** for
+   1.5 s. The screen says *USB download mode* and the board appears as a serial
+   port; flash. (The power-off popup may appear first if BOOT was held a while
+   — keep holding.)
+2. **Always works, even if the firmware hangs:** hold **PWR** 6 s until the
+   screen goes dark (power off). Then hold **BOOT**, press **PWR** to power on,
+   and let go of BOOT a second later. Or: battery unplugged, hold BOOT, plug USB.
+
+To leave download mode, hold PWR 6 s and press it again, or let the flasher
+reset the board.
+
+**Building — Arduino IDE.** Uncomment `#define BOARD_AMOLED_175C 1` in
+`board_select.h`, copy `partitions/esp32s3-amoled175c-littlefs-16MB.csv` next to
+the sketch as `partitions.csv`, then:
+
+| Setting | Value |
+|---|---|
+| Board | ESP32S3 Dev Module |
+| Flash Size | 16MB (128Mb) |
+| Partition Scheme | Custom |
+| PSRAM | OPI PSRAM |
+| CPU Frequency | 240MHz |
+| USB Mode | USB-OTG (TinyUSB) — same as the S3 LCD board |
+| USB CDC On Boot | Disabled — same as the S3 LCD board |
+
+Undo both steps before building for an LCD board again: the core uses a
+sketch-folder `partitions.csv` for *every* board, and `board_select.h` would
+turn an S3 LCD build into an AMOLED one.
+
+**Building — CLI.** `make esp32s3-amoled175c` (after `make setup
+CHIP=esp32s3-amoled175c`) passes `-DBOARD_AMOLED_175C=1` and the partition
+table itself; leave `board_select.h` alone. CI builds it as a third matrix
+entry, and releases carry `firmware-<ver>-esp32s3-amoled175c-full.bin`.
+
+**Extra libraries (AMOLED only).** SensorLib 0.5.2 (CST9217 touch) and
+XPowersLib 0.3.3 (AXP2101), both from Library Manager. The CO5300 and QSPI
+drivers are already in GFX Library for Arduino 1.7.0 — Waveshare's bundled
+fork is not needed. The LCD builds do not need either library.
+
+**Putting files on LittleFS.** There is no card to copy files onto. Three ways:
+
+1. **Do nothing.** On first boot the partition is formatted and a default
+   `config.ini` is written; join WiFi and the firmware downloads the missing
+   GIFs itself, exactly as on a card-less S3.
+2. **Web file manager** — upload `config.ini`, GIFs and scripts from the
+   browser (see *File manager* below).
+3. **Arduino IDE upload.** Install the
+   [arduino-littlefs-upload](https://github.com/earlephilhower/arduino-littlefs-upload)
+   plugin, copy the contents of `sd_card_root/` into a `data/` folder next to
+   the sketch (it is git-ignored), close the Serial Monitor, then
+   **Ctrl/Cmd+Shift+P → "Upload LittleFS to Pico/ESP8266/ESP32"**. This
+   overwrites everything on the partition, settings included.
+
+A firmware update with the `-full.bin` does not touch LittleFS (it ends at the
+app partition). *Erase all flash* does.
+
+**AMOLED: hardware status.** Confirmed on a board: display and brightness,
+touch across the whole circle, left/right tilt (`BOARD_IMU_INVERT_Y 1`),
+speaker sound and volume, BOOT and PWR buttons, the BOOT+PWR download-mode
+combo, and deep sleep with BOOT to wake. Still to confirm — please report
+what you see:
+
+- Forward/back tilt (X): on the smile-GIF screen, tilting the top away from
+  you should show the sad face. If not, set `BOARD_IMU_INVERT_X 1`.
+- Flashlight dimming: it should dim when the screen faces up at you. If it
+  dims when pointed at the floor instead, the Z sign in `qs_fl_tick()` needs
+  flipping.
+- Guitar tuner: the serial log should show `[MIC] ES7210 at 0x4…`. If the
+  reading jumps or stays at "play a string", adjust `ES7210_MIC_GAIN`.
+- Power-off: holding to 0 powers the board off and PWR turns it back on;
+  check whether plugging in USB also turns it on.
+- AP mode on iPhones: a phone getting a 169.254.x address is an open issue.
+  The serial log prints `client joined` / `DHCP lease` lines for each phone;
+  a join with no lease line after it points at DHCP.
+
+Adding another board means adding one `#elif` block here (and, if its hardware
+needs real drivers, a file like `board_amoled_drivers.h`) — not touching the
 sketch.
 
 ### Battery & Charging
@@ -350,14 +629,16 @@ button only restarts a finished game.
 
 Install board through **Arduino IDE → Tools → Board → Boards Manager**, search `esp32` and install **esp32 by Espressif** (this will provide SD, WiFi & WifiMulti libraries).
 
-Install all libraries through **Arduino IDE → Library Manager** unless noted otherwise.
+Board package: **esp32 by Espressif 3.3.13** (the newest 3.x core; the 4.x line, on ESP-IDF 6, is a separate migration). Install all libraries through **Arduino IDE → Library Manager** unless noted otherwise.
 
 | Library | Version tested | Purpose |
 |---|---|---|
 | **LVGL** | 9.6.0 | UI framework — widgets, animations, timers |
-| **Arduino_GFX_Library** | 1.6.8 | Display driver (JD9853 via the ST7789 command set) |
+| **Arduino_GFX_Library** | 1.7.0 | Display driver (JD9853 via the ST7789 command set) |
 | **FastIMU** | 1.3.0 | QMI8658 accelerometer (tilt brightness + emotion tilt) |
-| **esp_lcd_touch_axs5106l** | board-specific (included in repo) | Capacitive touch controller |
+| **esp_lcd_touch_axs5106l** | board-specific (included in repo) | Capacitive touch controller (LCD boards) |
+| **SensorLib** | 0.5.2 | CST9217 touch — **AMOLED 1.75C only** |
+| **XPowersLib** | 0.3.3 | AXP2101 PMIC — **AMOLED 1.75C only** |
 | **SD** | built-in ESP32 (pre-install with esp32 Board) | SD card file access |
 | **FFat** | built-in ESP32 (pre-install with esp32 Board) | Internal-flash fallback storage (both boards) |
 | **WiFi / WiFiMulti** | built-in ESP32 (pre-install with esp32 Board) | WiFi connection |
@@ -541,7 +822,8 @@ time = 07:10
 beep_sequences = 5
 
 [timer]
-# Last used countdown duration (HH:MM). Saved automatically.
+# Last used countdown duration (HH:MM, or HH:MM:SS when seconds are set on
+# the AMOLED's round editor). Saved automatically.
 duration = 00:05
 beep_sequences = 3
 
@@ -1012,7 +1294,7 @@ The WiFi row reflects the live radio state: connected SSID (green), `Connecting.
 ### Battery (lower-right tap)
 Shows live battery percentage (using a LiPo discharge curve), voltage to two decimal places, and raw ADC value — all updated every second.
 
-**Long-press** on the battery screen opens a shutdown confirmation popup with a 5-second countdown and a **Cancel** button. If not cancelled, the device enters deep sleep.
+**Long-press** on the battery screen opens a deep-sleep confirmation popup with a 5-second countdown and a **Cancel** button. If not cancelled, the device enters deep sleep.
 
 Battery level is also reflected in the clock face text colour:
 
@@ -1393,7 +1675,7 @@ The last carousel item — twelfth when a steering device is available, seventh 
 ## Power Off and Wake
 
 ### Powering off
-Long-press the battery screen to open the shutdown popup. After the countdown (or immediately if not cancelled) the device enters deep sleep drawing ~10 µA.
+Long-press the battery screen to open the deep-sleep popup. After the countdown (or immediately if not cancelled) the device enters deep sleep drawing ~10 µA.
 
 ### Waking up
 Press the **RESET** button on the device body. This always causes a clean reboot through the full boot sequence.
@@ -1452,6 +1734,12 @@ All times are local time. Automation runs whenever the RTC holds a valid time (e
 | 20:00 | Brightness → 1% |
 | 20:15 | Sleep GIF starts automatically |
 | 21:00 | Sleep GIF closes automatically |
+
+The scheduled GIF and the 20:15 sleep GIF only start on the idle home clock
+(digital, or the AMOLED's analog face): never over a game, the Metronome, the
+tuner, a menu, an editor or the status / battery screens, and not while the
+AMOLED display is off. A skipped one simply waits for the next slot. At 21:00
+only the sleep GIF is closed — whatever else is open then stays open.
 
 ---
 
@@ -2040,7 +2328,8 @@ Some coin flip ASCII art displayed in the Apps Menu was sourced from [asciiart.e
 | v3.9.1 | ✅ released | **Christmas Season.** December alarms and timers use `christmas.gif` and randomly selected Christmas tunes; birthday greetings take priority, and a missing seasonal GIF falls back to the regular alarm/timer animation. Set `[christmas] enabled = false` to disable it. |
 | v3.10.0 | ✅ released | **Missing-GIF auto-heal.** The Files page now reports missing animation GIFs and provides a PIN-protected **Download Missing GIFs** action with live progress. On WiFi connect, the clock also checks for missing assets and makes one automatic download attempt after a short delay. Files download into the active SD or internal-flash storage, are written temporarily, and are renamed into place only after the download completes and the GIF header is verified. Existing files are skipped; automatic attempts are rate-limited. Downloads are unavailable in AP mode and require enough free memory and, for internal flash, storage space. |
 | v3.11.0 | ✅ released | **Math. Right?** A quick-fire arithmetic game: a sum appears with an answer that is sometimes right and sometimes wrong — swipe right or left (or tilt on the C6, or push the KY-023 joystick on the S3) before the per-sum countdown runs out. One mistake or timeout ends the run. Easy (+ −) and Hard (adds × and ÷ from the times tables) keep separate best scores, saved once per game. Tune it under `[math]`, which is added to an existing `config.ini` automatically; it works on both boards and is never hidden. **Fix: ASCII art rendering.** The Rock Paper Scissors countdown and GO! hands and the Rolling Dice frames are now left-aligned inside their labels, so rows no longer shear sideways. |
-| v3.11.1 | 🚀 new | **Christmas changes** Christmas mode now runs from 7 December to 26 December inclusive, using two new constants, `XMAS_FIRST_DAY` and `XMAS_LAST_DAY`. From 27 December until 6 December the regular alarm and timer GIFs and beeps are used again. Every Christmas alarm or timer now starts with Jingle Bells. If there are more beep sequences, or you've set it to repeat until touched, the later passes pick a random tune that differs from the one before. |
+| v3.11.1 | ✅ released | **Christmas changes** Christmas mode now runs from 7 December to 26 December inclusive, using two new constants, `XMAS_FIRST_DAY` and `XMAS_LAST_DAY`. From 27 December until 6 December the regular alarm and timer GIFs and beeps are used again. Every Christmas alarm or timer now starts with Jingle Bells. If there are more beep sequences, or you've set it to repeat until touched, the later passes pick a random tune that differs from the one before. |
+| v4.0.0 | 🚀 new | **ESP32-S3 Touch AMOLED 1.75C — a third, round board** (#88). CO5300 466×466 AMOLED, CST9217 touch, AXP2101 power chip, ES8311 speaker, ES7210 microphones and LittleFS storage, all behind `board_config.h` and `board_amoled_drivers.h`; CI builds and releases `-esp32s3-amoled175c-full.bin`, and the web flasher gains a board picker. **Round UI on true black:** home clock, analog clock, status, battery, editors, apps menu, USB menus and popups fill the circle; Metronome (BPM dial), ToneQuest (circular field) and Fighter Jet (3× view to the rim) are round-native; other games scale to the largest rectangle inside the circle. **Buttons:** BOOT = home (on the home clock: the Settings menu), hold BOOT = a scrolling **Settings menu** (Clock, Clock Face, Complications, Timer, Stopwatch, Alarm, WiFi, USB Options, Volume dial, Metronome, Guitar Tuner, Shortcuts, Flashlight); PWR = display on/off with rendering paused, hold PWR = **real power-off** with a "keep holding" countdown; BOOT+PWR = USB download mode. **Button shortcuts:** seven slots — PWR ×2 / ×3 with the screen off and on, BOOT ×2 / ×3, BOOT+PWR click — each set to one of 18 actions (time glance, analog, battery, timer start/stop, stopwatch, alarm on/off, mute, WiFi off/on, deep sleep, flashlight, metronome, tuner, volume, dice, coin, bingo, smile/jiggler, macroPad script) in *Settings → Shortcuts* or `[shortcuts]`. **Pocket-safe touch:** holds, not taps, on the home clock. **Analog home face:** the analog clock becomes a second face of the home screen with the same corners and indicators, switched by a hold on the upper-right quarter or *Settings → Clock Face* and saved as `[menu] clock_face`. **Complications:** battery %, the alarm bell and a mute icon (only while muted) in a strip above the centre, the date and the timer countdown below it, each on or off per face in *Settings → Complications*. **Charging indicator** (⚡, green / light blue) on the battery screen and complication. **Mute badge** at 12 o'clock for the mute shortcut; the Volume dial shows mute and toggles it with a tap on the speaker. **Settings menu**: the centred row grows, gets a rim and a soft glow. **Instant wake:** the panel is cleared to black before it goes dark and lit only once the current frame is drawn, so it never shows a stale time; drawing really stops while dark. **Touch:** a release debounce for the CST9217 and swipe guards on every tap / hold, so swipes no longer end as taps. **Timer with seconds** on a round editor (hour/minute rollers, seconds ring). **Guitar tuner** (YIN pitch detection on the mics) and an Apple-Watch-style **flashlight** (white / flashing / red, swipe, tilt-dimmed). **Cleaner speaker audio:** band-limited tone, 2 ms fades, amp warm-up, and the amp kept on in Metronome, ToneQuest, Math. Right? and Fighter Jet. **All boards:** "Deep sleep" wording; battery screen shows CPU / IMU / charger temperatures; analog clock redraws every second (fixes the late minute hand); Fighter Jet sounds after the GBC port (start, kill boom, hit crunch, round / shield jingles, game-over / new-best tunes) and a shield-deflect ping; scheduled animations only on the idle home clock, and the 21:00 close only closes the sleep GIF; low-battery shutdown countdown fix. Hand-written release highlights from `.github/release-notes/<version>.md`. |
 
 ## License
 

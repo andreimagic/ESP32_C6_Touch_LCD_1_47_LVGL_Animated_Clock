@@ -23,9 +23,9 @@
   // .github/actions/arduino-build/action.yml if those ever change versions.
   "containerEnv": {
     "ARDUINO_CLI_VERSION": "1.5.1",
-    "CORE_VERSION": "3.3.11",
+    "CORE_VERSION": "3.3.13",
     "LVGL_VERSION": "9.6.0",
-    "GFX_VERSION": "1.6.8",
+    "GFX_VERSION": "1.7.0",
     "FASTIMU_VERSION": "1.3.0"
   },
 

@@ -64,9 +64,13 @@ jobs:
             fi
 
             tag=$(jq -r '.tag_name' release.json)
-            for chip in esp32c6 esp32s3; do
+            # Exact "-<variant>-full.bin" suffix: a plain contains() on
+            # esp32s3 would also match firmware-*-esp32s3-amoled175c-full.bin
+            # and pull two URLs. The AMOLED image is mirrored under its own
+            # name; docs/flash.html offers it through its board picker.
+            for chip in esp32c6 esp32s3 esp32s3-amoled175c; do
               url=$(jq -r --arg c "$chip" \
-                '.assets[] | select(.name | contains($c) and endswith("-full.bin")) | .browser_download_url' \
+                '.assets[] | select(.name | endswith("-" + $c + "-full.bin")) | .browser_download_url' \
                 release.json)
               if [ -n "$url" ] && [ "$url" != "null" ]; then
                 curl -fL -o "${dest}/${chip}-full.bin" "$url"

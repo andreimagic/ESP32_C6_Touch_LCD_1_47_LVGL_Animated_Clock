@@ -94,6 +94,7 @@
 
             <h3>4. Battery Screen (Lower-Right)</h3>
             <p>Shows real-time battery percentage, voltage, and raw ADC values. To power off the device, <strong>long-press</strong> on this screen to trigger a 5-second shutdown countdown.</p>
+            <p>On the round AMOLED a <strong>&#9889; charging indicator</strong> appears before the battery icon: green while charging, light blue when plugged in and full. (The 1.47" boards cannot sense their charger, so they show none.)</p>
         </section>
 
         <section id="carousel">
@@ -178,8 +179,58 @@
             </div>
 
             <h3>Deep Sleep & Waking</h3>
-            <p>When the device is powered off via the Battery screen, it enters a low-power deep sleep. To wake the device, press the physical <strong>RESET</strong> button on the board.</p>
+            <p>When the device is powered off via the Battery screen (long-press &rarr; <em>Deep sleep in 5&hellip;</em>), it enters a low-power deep sleep. To wake the device, press the physical <strong>RESET</strong> button on the board &mdash; or <strong>BOOT</strong> on the round AMOLED, which has no RESET key.</p>
             <p><strong>Alarm Auto-Wake:</strong> If an alarm is set in <strong>WiFi mode</strong>, the device will automatically wake up 5 minutes early to sync time via NTP, ensuring your alarm fires at the exact second. In <strong>AP</strong> or <strong>Off</strong> mode there's no sync source, so it just wakes 30 seconds before the alarm instead — and if the time can't be verified when the alarm fires, it still sounds, but shows a text warning instead of the usual animation so you know to check another clock.</p>
+        </section>
+
+        <section id="amoled">
+            <h2>⌚ The Round AMOLED (Touch AMOLED 1.75C)</h2>
+            <p>The round 466&times;466 board runs the same clock, games and web configuration, with a few differences that make it work as a pocket watch. Backgrounds are true black, so only the digits and controls light up.</p>
+
+            <h3>Buttons</h3>
+            <div class="table-responsive">
+                <table>
+                    <thead>
+                        <tr><th>Button</th><th>Press</th><th>Hold</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td><strong>PWR</strong></td><td><strong>Click:</strong> display off / on (about 0.4&nbsp;s after the click). While dark, touches and BOOT are ignored and the screen stops drawing; an alarm or timer turns it back on.<br><strong>Double / triple click:</strong> shortcuts (below) &mdash; by default, with the screen off: double = show the time for 5&nbsp;s, triple = flashlight; with it on: double = start/stop the timer, triple = flashlight.</td><td><strong>Power off:</strong> &ldquo;Keep holding to power off&rdquo; and a 3&nbsp;s countdown. Let go to cancel. PWR turns it back on. (Holding 6&nbsp;s is the hardware power-off for a stuck clock.)</td></tr>
+                        <tr><td><strong>BOOT</strong></td><td>Back to the home clock from anywhere; on the home clock itself it opens the Settings menu. Double / triple click: shortcuts, if you assign them. Hold BOOT and click PWR: mute game sounds (default) &mdash; a small badge at 12 o'clock shows a red crossed-out speaker when muted. On the Volume dial a muted speaker is red; tap it to mute or unmute.</td><td>The <strong>Settings menu</strong>.</td></tr>
+                    </tbody>
+                </table>
+            </div>
+            <p><strong>Power off vs. deep sleep:</strong> power off (hold PWR) uses next to no battery but the alarm will <em>not</em> ring; deep sleep (hold the battery screen) keeps the alarm and wakes with BOOT.</p>
+
+            <h3>Pocket-safe touch</h3>
+            <p>On the home clock nothing happens on a tap. <strong>Hold</strong> a quarter of the circle to open it: upper-left the smile animation, upper-right <strong>switches the clock face</strong> between digital and analog, lower-left status, lower-right battery. The analog face is the home screen too: the same four corners, alarm bell and timer countdown, and it is remembered (also switchable from <em>Settings &rarr; Clock Face</em>). Both faces can show <strong>complications</strong>: battery percentage, the alarm bell and a red mute icon (only while muted) in a row above the centre, and the date with the running timer below it. Choose which appear on which face in <em>Settings &rarr; Complications</em>; tap a row to cycle Off, Digital, Analog, Both. The settings and USB options that used to open from those screens are in the Settings menu.</p>
+
+            <h3>Settings menu (hold BOOT)</h3>
+            <p>Scroll the list; the row nearest the middle is the one in focus. Tap a row to open it, hold to go back one step, and the menu reopens where you left it.</p>
+            <div class="table-responsive">
+                <table>
+                    <thead>
+                        <tr><th>Row</th><th>What it does</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td><strong>Clock, Alarm</strong></td><td>The same editors as the 1.47&Prime; carousel; hold to save.</td></tr>
+                        <tr><td><strong>Stopwatch</strong></td><td>Tap <em>Start</em> &mdash; or click <strong>PWR</strong>, which starts and stops the stopwatch while this screen is open (it does not turn the screen off here). <em>Lap</em> records a lap while running; when stopped the same button is <em>Reset</em>. Leave the screen and the stopwatch keeps going; PWR is the screen button again.</td></tr>
+                        <tr><td><strong>Timer</strong></td><td>Slide the hours and minutes up and down, drag round the outer ring for seconds, tap <em>Not yet</em> to make it <em>Ready!</em>, then hold to start.</td></tr>
+                        <tr><td><strong>WiFi</strong></td><td>Shows the current mode; choose WiFi, AP or Off, hold to apply.</td></tr>
+                        <tr><td><strong>USB Options</strong></td><td>USB mode (mouse jiggler) and macroPad.</td></tr>
+                        <tr><td><strong>Volume</strong></td><td>A full-screen dial: drag round the ring clockwise for louder. Hold anywhere off the ring to go back.</td></tr>
+                        <tr><td><strong>Metronome</strong></td><td>Opens the metronome directly: turn the outer dial for BPM, &minus;/+ for single steps, START/STOP, and 2/4 &middot; 3/4 &middot; 4/4 at the bottom.</td></tr>
+                        <tr><td><strong>Guitar Tuner</strong></td><td>Uses the clock&rsquo;s microphones. Hold it near the guitar and pluck one string at a time: the note, how many cents off it is (the arc turns green when in tune), the frequency, and the nearest string of standard tuning (E A D G B E).</td></tr>
+                        <tr><td><strong>Shortcuts</strong></td><td>Choose what each button combination does: tap a slot (PWR &times;2 or &times;3 with the screen off or on, BOOT &times;2 or &times;3, BOOT+PWR), then tap an action &mdash; time glance, timer, alarm on/off, sounds on/off, WiFi, flashlight, metronome, tuner, dice, coin, bingo and more. With the screen off, the clock answers with a rising tone (on), a falling tone (off) or a low note (nothing to do).</td></tr>
+                        <tr><td><strong>Flashlight</strong></td><td>The whole screen as a light. Swipe left/right for steady white, flashing white or red; it dims when the screen faces you. Swipe down, hold, or click PWR to turn it off.</td></tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <h3>Games on the round screen</h3>
+            <p>Metronome, ToneQuest and Fighter Jet use the whole circle. The other games keep their original shape, enlarged to the biggest rectangle that fits inside the circle.</p>
+
+            <h3>Updating the firmware</h3>
+            <p>On the <a href="flash.html">web flasher</a>, choose <strong>Touch AMOLED 1.75C</strong>. If the computer does not see the clock, hold <strong>BOOT</strong> and then also hold <strong>PWR</strong> until the screen says <em>USB download mode</em>.</p>
         </section>
 
         <section id="web-config">

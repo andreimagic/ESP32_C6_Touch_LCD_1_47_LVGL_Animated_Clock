@@ -371,6 +371,17 @@ static uint8_t amoled_display_button_poll()
   return ev;
 }
 
+// Pocket sleep: has PWR been touched? Reads the PMIC's latched flags WITHOUT
+// clearing them, so amoled_display_button_poll() still sees and handles the
+// press once the sketch is awake again.
+static bool amoled_pwr_pending()
+{
+  if (!amoled_pmu_ok) return false;
+  amoled_pmu.getIrqStatus();
+  return amoled_pmu.isPekeyShortPressIrq() || amoled_pmu.isPekeyLongPressIrq() ||
+         amoled_pmu.isPekeyPositiveIrq()   || amoled_pmu.isPekeyNegativeIrq();
+}
+
 // Real power-off: the AXP2101 switches every rail off, the ESP32 included —
 // the same state the 6 s PWR hold reaches, but on the firmware's terms. Only a
 // PWR press (or the PMIC's power-on rules) brings it back. Returns only if the
@@ -379,6 +390,138 @@ static void amoled_power_off()
 {
   if (!amoled_pmu_ok) return;
   amoled_pmu.shutdown();
+}
+
+// ══════════════════════════════════════════════════════════════════════════
+//  QMI8658 hardware step counter
+// ══════════════════════════════════════════════════════════════════════════
+//  The QMI8658 has a pedometer engine of its own: it counts steps from the
+//  accelerometer inside the chip, so it keeps counting while the screen is off
+//  and while the ESP32 is in deep sleep (the AXP2101 keeps the IMU powered).
+//  FastIMU knows nothing about it, so it is driven here with raw registers
+//  (sequence as SensorLib's SensorQMI8658::configPedometer / enablePedometer).
+//
+//  FastIMU's init() soft-resets the chip, which clears the count — so the
+//  sketch reads the count left from before (deep sleep) BEFORE imu.init(),
+//  then calls amoled_pedo_setup() after it, having set +-4 g through FastIMU
+//  (FastIMU's +-16 g left the step thresholds out of reach). Accelerometer and
+//  gyroscope then run together at ~112 Hz, as in SensorLib's pedometer example
+//  (an accelerometer-only setup did not count on the device).
+#define QMI_ADDR        0x6B
+#define QMI_CTRL2       0x03
+#define QMI_CTRL7       0x08
+#define QMI_CTRL8       0x09
+#define QMI_CTRL9       0x0A
+#define QMI_CAL1_L      0x0B
+#define QMI_STATUS_INT  0x2D
+#define QMI_STEP_CNT_L  0x5A
+#define QMI_CMD_PEDO    0x0D
+#define QMI_CMD_PEDO_RESET 0x0F
+#define QMI_CTRL3       0x04
+
+static bool qmi_write(uint8_t reg, uint8_t v)
+{
+  Wire.beginTransmission(QMI_ADDR);
+  Wire.write(reg); Wire.write(v);
+  return Wire.endTransmission() == 0;
+}
+static int qmi_read(uint8_t reg, uint8_t *buf, uint8_t n)
+{
+  Wire.beginTransmission(QMI_ADDR);
+  Wire.write(reg);
+  if (Wire.endTransmission(false) != 0) return -1;
+  if (Wire.requestFrom((uint8_t)QMI_ADDR, n) != n) return -1;
+  for (uint8_t i = 0; i < n; i++) buf[i] = Wire.read();
+  return n;
+}
+// CTRL9 command with its handshake: wait for STATUSINT.bit7, acknowledge,
+// wait for it to clear. STATUSINT.bit7 only reports "done" once CTRL8.bit7
+// selects it as the handshake (the reset default is the INT1 pin, which is
+// what FastIMU leaves) — amoled_pedo_setup() sets it first. 300 ms per step at
+// most, so a missing chip can not stall the boot.
+static bool qmi_command(uint8_t cmd)
+{
+  if (!qmi_write(QMI_CTRL9, cmd)) return false;
+  uint8_t st = 0; uint32_t t0 = millis();
+  while (millis() - t0 < 300) {
+    if (qmi_read(QMI_STATUS_INT, &st, 1) == 1 && st != 0xFF && (st & 0x80)) break;
+    delay(1);
+  }
+  if (!qmi_write(QMI_CTRL9, 0x00)) return false;
+  t0 = millis();
+  while (millis() - t0 < 300) {
+    if (qmi_read(QMI_STATUS_INT, &st, 1) == 1 && st != 0xFF && !(st & 0x80)) return true;
+    delay(1);
+  }
+  return false;
+}
+
+// The step count the chip holds (24 bits), or -1 if it does not answer.
+static long amoled_pedo_read()
+{
+  uint8_t b[3], st1 = 0;
+  qmi_read(0x2F, &st1, 1);   // STATUS1 first: the datasheet reads the count after its step flag (bit 4)
+  if (qmi_read(QMI_STEP_CNT_L, b, 3) != 3) return -1;
+  return (long)b[0] | ((long)b[1] << 8) | ((long)b[2] << 16);
+}
+// Was the counter left running (from before a deep sleep)? A fresh power-up
+// or a reset clears CTRL8, so its count then means nothing.
+static bool amoled_pedo_running()
+{
+  uint8_t c8 = 0;
+  return qmi_read(QMI_CTRL8, &c8, 1) == 1 && (c8 & 0x10);
+}
+static bool amoled_pedo_setup()
+{
+  // Follows SensorLib's qmi8658_pedometer example, the path known to count on
+  // this chip: accelerometer AND gyroscope on ("matching vendor pedometer
+  // runtime path"), +-4 g (the sketch sets it through FastIMU first so its
+  // tilt scaling stays right), ~112 Hz, and the example's handheld profile:
+  // 50 samples, peak-to-peak 80 mg, peak 60 mg, step 8..400 samples
+  // (70 ms..3.6 s), sig 1, entry 4 (the example uses 1; 4 keeps a single
+  // bump from starting a count).
+  const uint16_t sample_cnt = 50, p2p = 80, peak = 60, time_up = 400;
+  const uint8_t  time_low = 8, entry = 4, fix_prec = 0, sig = 1;
+  // Each step is attempted whatever the one before did (as SensorLib does): a
+  // slow handshake must not leave the engine switched off. Success is judged
+  // at the end by reading the registers back.
+  qmi_write(QMI_CTRL8, 0x80);                                   // CTRL9 handshake on STATUSINT.bit7 (as SensorLib)
+  qmi_write(QMI_CTRL7, 0x00);                                   // sensors off while configuring
+  uint8_t c2 = 0, c3 = 0;
+  if (qmi_read(QMI_CTRL2, &c2, 1) == 1) qmi_write(QMI_CTRL2, (c2 & 0xF0) | 0x06);   // accel ODR (6DOF: follows gyro)
+  if (qmi_read(QMI_CTRL3, &c3, 1) == 1) qmi_write(QMI_CTRL3, (c3 & 0xF0) | 0x06);   // gyro ODR 112 Hz
+  qmi_write(QMI_CAL1_L + 0, sample_cnt & 0xFF); qmi_write(QMI_CAL1_L + 1, sample_cnt >> 8);
+  qmi_write(QMI_CAL1_L + 2, p2p & 0xFF);        qmi_write(QMI_CAL1_L + 3, p2p >> 8);
+  qmi_write(QMI_CAL1_L + 4, peak & 0xFF);       qmi_write(QMI_CAL1_L + 5, peak >> 8);
+  qmi_write(QMI_CAL1_L + 7, 0x01); qmi_write(QMI_CAL1_L + 6, 0x02);             // CAL4_H, CAL4_L
+  const bool cmd1 = qmi_command(QMI_CMD_PEDO);
+  qmi_write(QMI_CAL1_L + 0, time_up & 0xFF); qmi_write(QMI_CAL1_L + 1, time_up >> 8);
+  qmi_write(QMI_CAL1_L + 2, time_low);       qmi_write(QMI_CAL1_L + 3, entry);
+  qmi_write(QMI_CAL1_L + 4, fix_prec);       qmi_write(QMI_CAL1_L + 5, sig);
+  qmi_write(QMI_CAL1_L + 7, 0x02); qmi_write(QMI_CAL1_L + 6, 0x02);
+  const bool cmd2 = qmi_command(QMI_CMD_PEDO);
+  qmi_write(QMI_CTRL7, 0x03);                                   // accelerometer + gyroscope, no sync mode
+  delay(30);                                                    // let them start
+  const bool cmd3 = qmi_command(QMI_CMD_PEDO_RESET);            // count from 0 (as the example)
+  qmi_write(QMI_CTRL8, 0x80);                                   // 0 -> 1 on bit 4 starts the engine
+  qmi_write(QMI_CTRL8, 0x90);
+  uint8_t c7 = 0, c8 = 0;
+  qmi_read(QMI_CTRL2, &c2, 1); qmi_read(QMI_CTRL3, &c3, 1);
+  const bool rd = qmi_read(QMI_CTRL7, &c7, 1) == 1 && qmi_read(QMI_CTRL8, &c8, 1) == 1;
+  const long cnt = amoled_pedo_read();
+  Serial.printf("[STEPS] setup: cmds %d%d%d, CTRL2 %02X CTRL3 %02X CTRL7 %02X CTRL8 %02X, count %ld\n",
+                cmd1, cmd2, cmd3, c2, c3, c7, c8, cnt);
+  return rd && (c7 & 0x01) && (c8 & 0x10) && cnt >= 0;
+}
+// Pocket sleep: gyroscope off (the step detector needs the accelerometer only)
+static void amoled_imu_accel_only(bool on) { qmi_write(QMI_CTRL7, on ? 0x01 : 0x03); }
+// One line for the screen: what the chip says right now
+static void amoled_pedo_diag(char *buf, size_t n)
+{
+  uint8_t c2 = 0, c7 = 0, c8 = 0;
+  const bool ok = qmi_read(QMI_CTRL2, &c2, 1) == 1 && qmi_read(QMI_CTRL7, &c7, 1) == 1 && qmi_read(QMI_CTRL8, &c8, 1) == 1;
+  if (!ok) { snprintf(buf, n, "chip: no answer"); return; }
+  snprintf(buf, n, "chip %s  %02X/%02X/%02X  raw %ld", (c8 & 0x10) && (c7 & 1) ? "on" : "OFF", c2, c7, c8, amoled_pedo_read());
 }
 
 // Charger state from the PMIC: 0 = on battery, 1 = charging,
@@ -551,13 +694,20 @@ static volatile uint8_t  amoled_note_lvl = 0;
 // (warm before the first note) and stays on until released, instead of
 // powering down after 2 s of silence.
 static volatile bool     amoled_amp_keep = false;
-static inline void amoled_amp_hold(bool on) { amoled_amp_keep = on; }
+// Audio on demand: after 2 s of silence the tone task stops the I2S channel
+// (no MCLK/BCLK to the ES8311, no DMA) and sleeps until a sound is asked for;
+// every request below wakes it, and it starts I2S again before the amp.
+static TaskHandle_t      amoled_audio_task_h = nullptr;
+static volatile bool     amoled_i2s_on      = false;   // TX channel enabled (the task's to change)
+static volatile bool     amoled_clock_need  = false;   // the tuner's mics need the shared clock
+static inline void amoled_audio_wake() { if (amoled_audio_task_h) xTaskNotifyGive(amoled_audio_task_h); }
+static inline void amoled_amp_hold(bool on) { amoled_amp_keep = on; if (on) amoled_audio_wake(); }
 // A one-off warm-up for a short sound after a long silence (shortcut
 // feedback): keep the amp on until this time, without touching
 // amoled_amp_keep, which belongs to the screen that may hold it.
 static volatile uint32_t amoled_amp_until = 0;
 static volatile bool     amoled_amp_is_on = false;   // mirrors the task's amp state
-static inline void amoled_amp_warm(uint32_t ms) { amoled_amp_until = millis() + ms; }
+static inline void amoled_amp_warm(uint32_t ms) { amoled_amp_until = millis() + ms; amoled_audio_wake(); }
 static inline bool amoled_amp_kept()
 {
   return amoled_amp_keep || (int32_t)(millis() - amoled_amp_until) < 0;
@@ -573,6 +723,7 @@ static inline void amoled_tone_duty(uint32_t duty)
     amoled_note_seq = amoled_note_seq + 1;
   }
   amoled_tone_lvl = v;
+  if (v) amoled_audio_wake();
 }
 
 // ── ES8311 register access on the shared Wire bus ───────────────────────────
@@ -724,6 +875,10 @@ static void amoled_audio_task(void *)
       hz  = amoled_note_hz;
     }
     const bool want = lvl && hz;
+    if (!amoled_i2s_on && (want || amoled_amp_kept() || amoled_clock_need || cur != 0.0f)) {
+      i2s_channel_enable(amoled_i2s_tx);               // the clock first, then the amp
+      amoled_i2s_on = true;
+    }
 
     if (!amp_on && (want || amoled_amp_kept())) {
       // Bring the amp up, then lead with silence so its start-up does not
@@ -759,7 +914,12 @@ static void amoled_audio_task(void *)
         // output zeros on its own, so nothing needs writing until the next
         // tone; polling every 2 ms keeps the start latency negligible.
         if (amp_on) { digitalWrite(AMP_EN_PIN, LOW); amp_on = false; amoled_amp_is_on = false; }
-        vTaskDelay(pdMS_TO_TICKS(2));
+        if (amoled_i2s_on && !amoled_clock_need) {     // silence: stop the codec's clock too
+          i2s_channel_disable(amoled_i2s_tx);
+          amoled_i2s_on = false;
+        }
+        // Sleep until a sound is asked for (the 1 s timeout is only a safety net)
+        ulTaskNotifyTake(pdTRUE, amoled_clock_need ? pdMS_TO_TICKS(2) : pdMS_TO_TICKS(1000));
         continue;
       }
       if (idle < AMOLED_AMP_HOLD_BLOCKS) idle++;
@@ -840,6 +1000,7 @@ static void amoled_audio_init()
     Serial.println("    [AUDIO] I2S init failed — sound disabled");
     return;
   }
+  amoled_i2s_on = true;
   if (amoled_i2s_rx && i2s_channel_init_std_mode(amoled_i2s_rx, &std_cfg) != ESP_OK) {
     Serial.println("    [AUDIO] I2S RX init failed — no microphones");
     i2s_del_channel(amoled_i2s_rx);
@@ -859,7 +1020,7 @@ static void amoled_audio_init()
   // heard as crackle that came and went with WiFi activity. On core 1 it only
   // competes with LVGL/loop() (priority 1), which it pre-empts; it still
   // spends nearly all its time blocked in i2s_channel_write().
-  xTaskCreatePinnedToCore(amoled_audio_task, "tone", 3072, nullptr, 10, nullptr, 1);
+  xTaskCreatePinnedToCore(amoled_audio_task, "tone", 3072, nullptr, 10, &amoled_audio_task_h, 1);
   Serial.println("    [AUDIO] ES8311 + I2S tone generator ready");
 }
 
@@ -1049,7 +1210,10 @@ static bool amoled_mic_start()
   if (!amoled_audio_ok || !amoled_i2s_rx) return false;
   if (amoled_tuner_run) return true;
   if (!es7210_init()) { Serial.println("[MIC] ES7210 not responding"); return false; }
-  if (i2s_channel_enable(amoled_i2s_rx) != ESP_OK) { es7210_power_down(); return false; }
+  amoled_clock_need = true;                          // TX shares the clock: keep it running
+  amoled_audio_wake();
+  for (int i = 0; i < 20 && !amoled_i2s_on; i++) vTaskDelay(pdMS_TO_TICKS(2));
+  if (i2s_channel_enable(amoled_i2s_rx) != ESP_OK) { es7210_power_down(); amoled_clock_need = false; return false; }
   amoled_tuner_hz = 0.0f; amoled_tuner_level = 0.0f;
   amoled_tuner_run = true;
   // Core 0, below WiFi: ~2.5 ms of maths every 32 ms; a WiFi burst can drop a
@@ -1066,6 +1230,7 @@ static void amoled_mic_stop()
   for (int i = 0; i < 30 && amoled_tuner_task_h; i++) vTaskDelay(pdMS_TO_TICKS(10));   // task exits within one read
   i2s_channel_disable(amoled_i2s_rx);
   es7210_power_down();
+  amoled_clock_need = false;                         // the tone task may stop the clock again
   amoled_tuner_hz = 0.0f;
   Serial.println("[MIC] tuner stopped");
 }
@@ -1077,6 +1242,29 @@ static void amoled_mic_stop()
 // AXP2101 keeps the rails up through deep sleep, so the panel and touch
 // controller are put to sleep explicitly, and the amp enable is latched low —
 // GPIO46 is not an RTC pin, so without the hold it would float while asleep.
+// Pocket sleep: what can rest while the screen is dark and the CPU naps.
+//  (The audio clock needs nothing here: it already stops itself after 2 s of
+//  silence — see amoled_audio_wake.)
+//  - CST9217 asleep: it stops scanning the panel. Waking is the same reset
+//    the boot does (sleep() leaves RST/INT as open-drain outputs).
+// The panel itself is already in SLPIN whenever the display is off.
+static void amoled_pocket_power(bool low)
+{
+  if (low) {
+    if (amoled_touch_ok) { detachInterrupt(Touch_INT); amoled_touch.sleep(); }
+  } else {
+    if (amoled_touch_ok) {
+      pinMode(Touch_RST, OUTPUT);
+      pinMode(Touch_INT, INPUT_PULLUP);
+      amoled_touch.reset();
+      amoled_touch.setMaxCoordinates(LCD_H_RES, LCD_V_RES);
+      amoled_touch.setMirrorXY(true, true);
+      amoled_touch_irq = false; amoled_touch_down = false;
+      attachInterrupt(Touch_INT, amoled_touch_isr, FALLING);
+    }
+  }
+}
+
 static void amoled_prepare_sleep()
 {
   amoled_mic_stop();

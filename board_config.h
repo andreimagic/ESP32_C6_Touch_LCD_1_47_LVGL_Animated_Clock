@@ -173,7 +173,7 @@
   //                rail (PWR turns it back on; alarms cannot fire)
   //   PWR  6 s     the PMIC's own hard power-off
   //   BOOT short   back to the home clock from any screen
-  //   BOOT 1.5 s   quick-settings menu (volume dial first)
+  //   BOOT 1.5 s   Waldo, the step-powered pet (waldo_pet.h); on his screen: Settings
   //   BOOT + PWR   hold BOOT, then PWR 1.5 s: USB download mode for flashing
   //                (this board has no RESET key — see board_amoled_drivers.h)
   //   BOOT         also wakes the board from deep sleep
@@ -254,6 +254,12 @@
   #define BOARD_PWR_CLICK_US()        (amoled_pwr_click_us)
   #define BOARD_PMIC_TEMP_C()         amoled_pmic_temp_c()   // AXP2101 die, °C (NAN if absent)
   #define BOARD_CHARGE_STATE()        amoled_charge_state()  // 0 battery, 1 charging, 2 on USB, full
+  // QMI8658 hardware step counter (Waldo, steps complication). It counts on
+  // its own, also while the ESP32 is in deep sleep (the IMU stays powered).
+  #define BOARD_HAS_PEDOMETER         1
+  #define BOARD_PEDO_READ()           amoled_pedo_read()     // chip count, or -1
+  #define BOARD_PEDO_RUNNING()        amoled_pedo_running()  // counter was enabled
+  #define BOARD_PEDO_SETUP()          amoled_pedo_setup()    // after imu.init()
   // Guitar tuner: mics + pitch detector (board_amoled_drivers.h)
   #define BOARD_MIC_START()           amoled_mic_start()
   #define BOARD_MIC_STOP()            amoled_mic_stop()
@@ -569,6 +575,10 @@
   // The 1.47" boards' charger has no status line to a GPIO (only its LED),
   // so the firmware cannot tell charging from running on battery.
   #define BOARD_CHARGE_STATE()        (0)
+  #define BOARD_HAS_PEDOMETER         0
+  #define BOARD_PEDO_READ()           (-1L)
+  #define BOARD_PEDO_RUNNING()        (false)
+  #define BOARD_PEDO_SETUP()          (false)
 
 #endif
 

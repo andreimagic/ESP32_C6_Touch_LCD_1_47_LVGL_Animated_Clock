@@ -23,6 +23,8 @@ A smart animated clock for kids that runs on **three Waveshare touch boards — 
 
 One sketch builds for all three boards. The target is detected at compile time and every pin, bus and capability difference is resolved in [`board_config.h`](board_config.h) — see [Board Abstraction](#board-abstraction-board_configh). Storage is chosen at boot: an SD card if one is mounted, otherwise the internal FFat partition on the LCD boards; the AMOLED uses LittleFS on internal flash.
 
+**New in v4.1.0 — Waldo.** On the round AMOLED, the hardware step counter now powers [Waldo](#esp32-s3-touch-amoled-175c-third-target), a pixel-art robot pet you visit with a BOOT hold: he hatches after 1,000 steps, grows up, goes for seasonal walks while you walk, knits, draws, drums and celebrates Sinterklaas, Christmas and New Year.
+
 **New in v4.0.0 — the round AMOLED.** The [ESP32-S3 Touch AMOLED 1.75C](#esp32-s3-touch-amoled-175c-third-target) becomes a pocket watch: round layouts for the clock, menus and the Metronome, ToneQuest and Fighter Jet; a BOOT-button settings menu with a volume dial; pocket-safe touch (holds, not taps); a real power-off; assignable **button shortcuts** (PWR / BOOT double and triple clicks); a **guitar tuner** on the board's microphones; and an Apple-Watch-style **flashlight**. The 1.47" boards gain chip temperatures on the battery screen, a live-sweeping analog clock, new Fighter Jet sounds, and scheduled animations that never open over an app or menu.
 
 ---
@@ -43,7 +45,8 @@ One sketch builds for all three boards. The target is detected at compile time a
 | **Three-board support** | One sketch builds for the ESP32-C6 and ESP32-S3 Touch LCD 1.47" and the ESP32-S3 Touch AMOLED 1.75C; pins, buses and capabilities resolved in `board_config.h` |
 | **Round AMOLED layouts** *(AMOLED)* | 466×466 round screens on true black, so only content lights up: home clock, analog clock, status, battery, settings, apps menu, USB menus; round-native Metronome, ToneQuest and Fighter Jet; other games scaled to the largest rectangle that fits the circle |
 | **Stopwatch** *(AMOLED)* | Hundredths, laps and reset; PWR starts and stops it while it is open |
-| **Settings menu** *(AMOLED)* | Hold BOOT: a scrolling round list with Clock, Clock Face, Complications, Timer, Stopwatch, Alarm, WiFi, USB Options, Volume, Metronome, Guitar Tuner, Shortcuts and Flashlight |
+| **Waldo** *(AMOLED)* | A pixel-art robot pet powered by your steps (the board's hardware step counter): he hatches from a pod after 1,000 steps and grows from baby to child to grown-up. Hold BOOT to visit him |
+| **Settings menu** *(AMOLED)* | Click BOOT on the home clock: a scrolling round list with Clock, Clock Face, Complications, Timer, Stopwatch, Alarm, WiFi, USB Options, Volume, Metronome, Guitar Tuner, Shortcuts and Flashlight |
 | **Volume dial** *(AMOLED)* | Full-screen round dial for the speaker, saved as `[audio] volume`. While muted the speaker turns red and crossed out — tap it to mute / unmute |
 | **Pocket-safe touch** *(AMOLED)* | No single-tap actions on the home or analog clock — holds only — so a pocket cannot press anything; PWR turns the display off with rendering paused and touch ignored |
 | **Guitar tuner** *(AMOLED)* | Chromatic tuner on the board's two microphones (ES7210): note, cents arc, frequency, nearest string of standard tuning |
@@ -285,10 +288,139 @@ parent.
 | Button | Short press | Hold 1.5 s |
 |---|---|---|
 | **PWR** | display off/on, 0.4 s after the click (it waits to see whether more clicks follow); **double / triple click** = shortcuts (below) — the clock keeps running, rendering pauses and touches and BOOT are ignored while dark, an alarm or timer turns it back on; PWR is the only button that turns it back on (pocket-watch use) | **real power-off** — "Keep holding to power off" and a 3 s countdown; let go to cancel, keep holding (about 4.5 s in all) and the power chip cuts everything; PWR turns it back on |
-| **BOOT** | back to the home clock from any screen (an open editor is left without saving; a ringing alarm is acknowledged); already on the home clock, it opens the settings menu — only while the display is on; double / triple click = shortcuts, if assigned | settings menu — only while the display is on |
+| **BOOT** | back to the home clock from any screen (an open editor is left without saving; a ringing alarm is acknowledged); already on the home clock, it opens the settings menu — only while the display is on; double / triple click = shortcuts, if assigned | **Waldo**, the step-powered pet (below); on Waldo's screen, the settings menu — only while the display is on |
 
 Holding PWR for 6 s is the PMIC's own hard power-off, for a hung firmware.
 BOOT also wakes the board from deep sleep.
+
+**Waldo — the step-powered pet** (AMOLED, hold BOOT). Waldo (WaldoRF) is a
+little robot whose face is a 1.47" LCD, drawn as pixel art in code. He lives
+on the board's **hardware step counter**: the QMI8658 counts steps by itself,
+also while the screen is off and while the ESP32 is in deep sleep, and the
+firmware keeps today's, yesterday's and lifetime totals in NVS.
+
+| Stage | How he gets there | Where he lives |
+|---|---|---|
+| Pod | — | a robot workshop: on a charging cradle whose bar fills towards hatching |
+| Baby | 1,000 steps: the pod rocks, cracks and hatches | the workshop, learning; he babbles in speech bubbles |
+| Child (hat) | 3 days and 9,000 steps after hatching | his room; the window shows the real sky (day, dawn, dusk, night) |
+| Grown-up (explorer) | 14 days and 42,000 steps after hatching | his room — in a coffee-cup costume first thing in the morning, a judo gi after a big day |
+
+**Looking after him** (holds only, pocket-safe):
+
+| Hold | What happens |
+|---|---|
+| left | **feed**: plug in an energy cell (+25 energy). Every 100 steps make a cell; up to 9 are banked, shown under "feed" |
+| right | **play**: a random letters game (Tennis Letters, Letters Rain, Snake Letters, Math. Right?). It is a child's clock, so play is kept short: after 90 s the game ends at the next end of a round ("Thanks for playing!", or "Time for a break!" at 3 minutes) and you are back with Waldo, who is happier for it: any game of 10 s or more counts, +5 happiness for every 10 s played (a minute = +30), so short games are never wasted. After 3 games in an hour he asks for a walk first (300 steps, or 20 minutes). `[waldo] play_seconds` and `games_per_hour` set this; 0 turns a limit off. The apps menu itself is not limited |
+| top middle | his **stats** card: age, steps today / yesterday / lifetime, energy, happiness, cells, games, snacks |
+| lower middle | **Discoveries**: the creatures he has found (see below) |
+
+Opening him with a BOOT hold shows his full name for a moment first —
+**Waldo**<span style="color:#ff8c28">**RF**</span> (Waldorf, for those who know)
+— fading in and out before his scene. Only a **BOOT** click leaves Waldo's
+screen; no hold does, so a stray hold never drops you on the clock.
+
+**Growing up, and Discoveries.** When he hatches or grows (or finds a
+creature), the clock shows a gold sparkle in the complication strip and gives
+one chirp; the moment itself plays the next time his screen opens — the pod
+rocking and cracking with light breaking through, or Waldo glowing — then a
+bright white flash and the new stage in a ring of sparkles. Every milestone is
+a **discovery**: Waldo goes on an adventure and finds a mythical creature,
+which then lives in the Discoveries list (hold the lower middle): tap a found
+one to replay its adventure, or one not found yet for what it needs and how
+far along he is.
+
+| Creature | Found by | | Creature | Found by |
+|---|---|---|---|---|
+| Unicorn | 4,000 steps together | | Pegasus | 6,000 steps in one day |
+| Phoenix | 6,000 steps together | | Yeti | a walk in the snow season |
+| Griffin | 8,000 steps together | | Jackalope | 50 snacks shared |
+| Sea serpent | 10,000 steps together | | Kitsune | 10 games played |
+| Dragon | 12,000 steps together | | Thunderbird | daily goal 7 days in a row |
+| Kraken | 14,000 steps together | | Sphinx | every pastime 5 times |
+| | | | Qilin | daily goal 30 days in a row |
+
+"Together" counts from the day his pod was made. A pod does not go exploring:
+discoveries start once he has hatched.
+
+**Tilt him out of view.** Hold the device tilted about 45° to one side for
+1 second and Waldo walks out that way ("Wheee!"); a quick or small tilt does
+nothing. While he is away the room stays, his need bubble still shows, and now
+and then he peeks in from the edge. Level the device again (under about 30°)
+and he walks back in — or hold left, right or the top to call him back. Tilt is
+ignored while he is a pod, asleep, being fed or showing his stats.
+
+Energy and happiness drop slowly by day (never at night). His needs show as a
+round bubble at 6 o'clock — hungry (apple), bored (a spinning beach ball),
+sleepy before bed (moon), sick (plaster: out of energy and unhappy until fed
+and played with) and too hot (thermometer, when the CPU runs hot: give the
+device a rest) — and as a small badge on the home faces. A new need gets one
+gentle chirp, at most every 30 minutes, by day, never while muted or over an
+app. He never dies.
+
+When steps are coming in he goes **for a walk** outside — spring blossom,
+summer green, autumn leaves or winter snow (with a red scarf), by the calendar.
+When he is content he busies himself with a **pastime**, changing every few
+minutes: knitting (the scarf grows a stripe each time), drawing at an easel
+(his drawings hang on the wall), wooden blocks and a rainbow stacker (the tower
+grows), guitar and drums by day (a short riff or beat), and reading once grown
+up. His room follows the calendar: **Sinterklaas** 1–6 December (a shoe with a
+carrot, a chocolate W, pepernoten), a **Christmas tree** 7–31 December, and
+**fireworks** on New Year's Eve, when he stays up. At night (20:30–07:00) he
+sleeps in a red nightcap. He greets you, chats, celebrates the daily goal and
+milestones (10,000 steps in a day, 50,000 / 100,000 / … lifetime) and chirps in
+little pentatonic notes — never at night or while muted. The step ring at the
+rim is today's steps against the daily goal.
+
+**How steps are counted.** The QMI8658's built-in pedometer turned out not to
+count on this board, so the firmware counts steps itself from the
+accelerometer (25 readings a second, a step for each peak 0.28–2 s after the
+last, starting after 4 in a row). It counts whenever the processor runs — with
+the screen on or off. Holding PWR to power off cuts the motion sensor's power
+too, so nothing can count then.
+
+**Pocket sleep.** Once the screen has been off for 5 minutes and nothing is
+running, the clock drops into light sleep: WiFi goes down, the gyroscope and the
+touch controller switch off, the processor slows to 80 MHz
+and sleeps between step readings, keeping the whole UI in memory. On waking
+the serial log reports how much of that time the CPU was actually awake. (Sound is on demand at all times: 2 s after the last
+sound the audio clock to the ES8311 stops and the tone task sleeps until the
+next one is asked for.) PWR or BOOT wakes it at once (a press is seen within ~80 ms and works
+as usual); an alarm wakes it 2 minutes early; it stays awake on USB power and
+while a timer, stopwatch, metronome, tune, game, menu or editor is running
+(Waldo's screen is fine). WiFi reconnects and re-syncs the time on waking.
+`[power] pocket_sleep = true | false` and `pocket_sleep_timeout = 300`
+(seconds, 30–3600).
+
+**Where it is kept.** Steps (today, yesterday, lifetime) and Waldo's progress
+(stage, hatch date, energy, happiness, cells, what he has made) live in the
+board's NVS flash area (namespaces `steps` and `waldo`), not in config.ini, so
+they survive reboots, deep sleep and editing config.ini. A copy is kept in
+**`waldo.ini`** next to config.ini in the file storage: written at once when he
+hatches or grows, at most hourly while steps come in, and before deep sleep or
+power-off. Flashing a **full.bin at 0x0** blanks NVS but not the file storage,
+so at the next boot Waldo and the totals are restored from `waldo.ini` ("I
+remember you, partner!"), losing at most the last hour's steps. The file is
+only read when NVS has lost them; otherwise NVS wins and the file is
+refreshed. For a **fresh pod**, delete `waldo.ini` in the file manager, then
+flash a full.bin. Uploading a new LittleFS data image replaces the whole file
+storage, `waldo.ini` included. Flashing only the app image
+(`<sketch>.ino.bin`) at **0x10000** leaves NVS alone altogether.
+
+Settings: `[waldo] goal` (daily step goal, default 3,000; also *Settings →
+Complications → Daily step goal*) and `[waldo] stage = auto | pod | baby |
+child | grownup` (to see a stage without walking for it) and `[waldo] tilt =
+true | false` (walk out of view when tilted). For reviewing the whole game quickly,
+`[waldo] fast = true` is a test pace: growth steps and step milestones ÷ 10
+(he hatches at 100 steps, is a child after 900 and grown-up after 4,200), a
+"day" of his age is 10 minutes (child after 30 minutes, grown-up after 2 h 20),
+a cell every 10 steps, hunger and boredom ten times faster, pastimes every
+30 seconds (and Discoveries' step targets ÷ 10 too). His stats card says "(FAST test)". Growth made in fast mode stays
+when it is switched off; for a fresh pod, delete `waldo.ini` and flash a
+full.bin. The home faces can
+show today's steps and Waldo's current need as complications
+(`[menu] show_steps`, `show_waldo`). The pixel art is generated from shapes by
+`tools/waldo/export_waldo.py` into `waldo_art.h`.
 
 **Power off vs. deep sleep** (AMOLED).
 
@@ -314,7 +446,7 @@ clock reacts to a tap:
 | Home clock, hold anywhere | settings carousel (CLOCK / TIMER / ALARM / WiFi) | opens that quarter's screen; the settings are in the BOOT menu |
 | Analog clock | a screen of its own: tap = back, hold = USB carousel | a **home face**, not a separate screen: the same four hold corners, bell and timer countdown as the digital face; USB is in the BOOT menu |
 
-**Settings menu** (AMOLED: hold BOOT). A list that scrolls and snaps the
+**Settings menu** (AMOLED: click BOOT on the home clock, or hold BOOT on Waldo's screen). A list that scrolls and snaps the
 nearest row to the centre of the circle:
 
 | Row | Opens |
@@ -2329,7 +2461,8 @@ Some coin flip ASCII art displayed in the Apps Menu was sourced from [asciiart.e
 | v3.10.0 | ✅ released | **Missing-GIF auto-heal.** The Files page now reports missing animation GIFs and provides a PIN-protected **Download Missing GIFs** action with live progress. On WiFi connect, the clock also checks for missing assets and makes one automatic download attempt after a short delay. Files download into the active SD or internal-flash storage, are written temporarily, and are renamed into place only after the download completes and the GIF header is verified. Existing files are skipped; automatic attempts are rate-limited. Downloads are unavailable in AP mode and require enough free memory and, for internal flash, storage space. |
 | v3.11.0 | ✅ released | **Math. Right?** A quick-fire arithmetic game: a sum appears with an answer that is sometimes right and sometimes wrong — swipe right or left (or tilt on the C6, or push the KY-023 joystick on the S3) before the per-sum countdown runs out. One mistake or timeout ends the run. Easy (+ −) and Hard (adds × and ÷ from the times tables) keep separate best scores, saved once per game. Tune it under `[math]`, which is added to an existing `config.ini` automatically; it works on both boards and is never hidden. **Fix: ASCII art rendering.** The Rock Paper Scissors countdown and GO! hands and the Rolling Dice frames are now left-aligned inside their labels, so rows no longer shear sideways. |
 | v3.11.1 | ✅ released | **Christmas changes** Christmas mode now runs from 7 December to 26 December inclusive, using two new constants, `XMAS_FIRST_DAY` and `XMAS_LAST_DAY`. From 27 December until 6 December the regular alarm and timer GIFs and beeps are used again. Every Christmas alarm or timer now starts with Jingle Bells. If there are more beep sequences, or you've set it to repeat until touched, the later passes pick a random tune that differs from the one before. |
-| v4.0.0 | 🚀 new | **ESP32-S3 Touch AMOLED 1.75C — a third, round board** (#88). CO5300 466×466 AMOLED, CST9217 touch, AXP2101 power chip, ES8311 speaker, ES7210 microphones and LittleFS storage, all behind `board_config.h` and `board_amoled_drivers.h`; CI builds and releases `-esp32s3-amoled175c-full.bin`, and the web flasher gains a board picker. **Round UI on true black:** home clock, analog clock, status, battery, editors, apps menu, USB menus and popups fill the circle; Metronome (BPM dial), ToneQuest (circular field) and Fighter Jet (3× view to the rim) are round-native; other games scale to the largest rectangle inside the circle. **Buttons:** BOOT = home (on the home clock: the Settings menu), hold BOOT = a scrolling **Settings menu** (Clock, Clock Face, Complications, Timer, Stopwatch, Alarm, WiFi, USB Options, Volume dial, Metronome, Guitar Tuner, Shortcuts, Flashlight); PWR = display on/off with rendering paused, hold PWR = **real power-off** with a "keep holding" countdown; BOOT+PWR = USB download mode. **Button shortcuts:** seven slots — PWR ×2 / ×3 with the screen off and on, BOOT ×2 / ×3, BOOT+PWR click — each set to one of 18 actions (time glance, analog, battery, timer start/stop, stopwatch, alarm on/off, mute, WiFi off/on, deep sleep, flashlight, metronome, tuner, volume, dice, coin, bingo, smile/jiggler, macroPad script) in *Settings → Shortcuts* or `[shortcuts]`. **Pocket-safe touch:** holds, not taps, on the home clock. **Analog home face:** the analog clock becomes a second face of the home screen with the same corners and indicators, switched by a hold on the upper-right quarter or *Settings → Clock Face* and saved as `[menu] clock_face`. **Complications:** battery %, the alarm bell and a mute icon (only while muted) in a strip above the centre, the date and the timer countdown below it, each on or off per face in *Settings → Complications*. **Charging indicator** (⚡, green / light blue) on the battery screen and complication. **Mute badge** at 12 o'clock for the mute shortcut; the Volume dial shows mute and toggles it with a tap on the speaker. **Settings menu**: the centred row grows, gets a rim and a soft glow. **Instant wake:** the panel is cleared to black before it goes dark and lit only once the current frame is drawn, so it never shows a stale time; drawing really stops while dark. **Touch:** a release debounce for the CST9217 and swipe guards on every tap / hold, so swipes no longer end as taps. **Timer with seconds** on a round editor (hour/minute rollers, seconds ring). **Guitar tuner** (YIN pitch detection on the mics) and an Apple-Watch-style **flashlight** (white / flashing / red, swipe, tilt-dimmed). **Cleaner speaker audio:** band-limited tone, 2 ms fades, amp warm-up, and the amp kept on in Metronome, ToneQuest, Math. Right? and Fighter Jet. **All boards:** "Deep sleep" wording; battery screen shows CPU / IMU / charger temperatures; analog clock redraws every second (fixes the late minute hand); Fighter Jet sounds after the GBC port (start, kill boom, hit crunch, round / shield jingles, game-over / new-best tunes) and a shield-deflect ping; scheduled animations only on the idle home clock, and the 21:00 close only closes the sleep GIF; low-battery shutdown countdown fix. Hand-written release highlights from `.github/release-notes/<version>.md`. |
+| v4.0.0 | ✅ released | **ESP32-S3 Touch AMOLED 1.75C — a third, round board** (#88). CO5300 466×466 AMOLED, CST9217 touch, AXP2101 power chip, ES8311 speaker, ES7210 microphones and LittleFS storage, all behind `board_config.h` and `board_amoled_drivers.h`; CI builds and releases `-esp32s3-amoled175c-full.bin`, and the web flasher gains a board picker. **Round UI on true black:** home clock, analog clock, status, battery, editors, apps menu, USB menus and popups fill the circle; Metronome (BPM dial), ToneQuest (circular field) and Fighter Jet (3× view to the rim) are round-native; other games scale to the largest rectangle inside the circle. **Buttons:** BOOT = home (on the home clock: the Settings menu), hold BOOT = a scrolling **Settings menu** (Clock, Clock Face, Complications, Timer, Stopwatch, Alarm, WiFi, USB Options, Volume dial, Metronome, Guitar Tuner, Shortcuts, Flashlight); PWR = display on/off with rendering paused, hold PWR = **real power-off** with a "keep holding" countdown; BOOT+PWR = USB download mode. **Button shortcuts:** seven slots — PWR ×2 / ×3 with the screen off and on, BOOT ×2 / ×3, BOOT+PWR click — each set to one of 18 actions (time glance, analog, battery, timer start/stop, stopwatch, alarm on/off, mute, WiFi off/on, deep sleep, flashlight, metronome, tuner, volume, dice, coin, bingo, smile/jiggler, macroPad script) in *Settings → Shortcuts* or `[shortcuts]`. **Pocket-safe touch:** holds, not taps, on the home clock. **Analog home face:** the analog clock becomes a second face of the home screen with the same corners and indicators, switched by a hold on the upper-right quarter or *Settings → Clock Face* and saved as `[menu] clock_face`. **Complications:** battery %, the alarm bell and a mute icon (only while muted) in a strip above the centre, the date and the timer countdown below it, each on or off per face in *Settings → Complications*. **Charging indicator** (⚡, green / light blue) on the battery screen and complication. **Mute badge** at 12 o'clock for the mute shortcut; the Volume dial shows mute and toggles it with a tap on the speaker. **Settings menu**: the centred row grows, gets a rim and a soft glow. **Instant wake:** the panel is cleared to black before it goes dark and lit only once the current frame is drawn, so it never shows a stale time; drawing really stops while dark. **Touch:** a release debounce for the CST9217 and swipe guards on every tap / hold, so swipes no longer end as taps. **Timer with seconds** on a round editor (hour/minute rollers, seconds ring). **Guitar tuner** (YIN pitch detection on the mics) and an Apple-Watch-style **flashlight** (white / flashing / red, swipe, tilt-dimmed). **Cleaner speaker audio:** band-limited tone, 2 ms fades, amp warm-up, and the amp kept on in Metronome, ToneQuest, Math. Right? and Fighter Jet. **All boards:** "Deep sleep" wording; battery screen shows CPU / IMU / charger temperatures; analog clock redraws every second (fixes the late minute hand); Fighter Jet sounds after the GBC port (start, kill boom, hit crunch, round / shield jingles, game-over / new-best tunes) and a shield-deflect ping; scheduled animations only on the idle home clock, and the 21:00 close only closes the sleep GIF; low-battery shutdown countdown fix. Hand-written release highlights from `.github/release-notes/<version>.md`. |
+| v4.1.0 | 🚀 new | **Waldo — a step-powered pet (AMOLED).** The QMI8658's hardware step counter counts with the screen off and through deep sleep; today's / yesterday's / lifetime steps in NVS; a steps complication and an adjustable daily goal (default 3,000). **Waldo (WaldoRF)**, a pixel-art robot whose face is a 1.47" LCD, opens with a BOOT hold: he hatches from a pod in a robot workshop after 1,000 steps, grows from baby to child (hat) to grown-up (explorer, with coffee and judo costumes), never dies. Hold left to feed him energy cells earned from steps, hold right to play a random letters game (and come back to him), hold the top for his stats; tilt the device 45° for 1 s and he walks out of view, level it and he walks back. Needs (hungry, bored, sleepy, sick, too hot) as a bubble and a home complication, with a gentle chirp. Seasonal walks while you walk, Waldorf-style pastimes (knitting, drawing, blocks, guitar, drums, reading), Sinterklaas / Christmas / New Year's Eve in his room, nightcap and Zz at night, speech bubbles, milestones. The Settings menu moves to a BOOT click on the home clock. |
 
 ## License
 

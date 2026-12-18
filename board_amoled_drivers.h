@@ -74,6 +74,7 @@ static inline void amoled_set_brightness(uint8_t level)
 //    what comes back is the current state, not the frame from when it went
 //    dark.
 static bool amoled_disp_off = false;
+static bool amoled_dark_toast = false;   // lit only for a status bubble (a PWR click keeps it on)
 
 // Two things made the old frame come back on wake (the analog clock showing
 // the minute from when it went dark, then jumping):
@@ -327,7 +328,10 @@ static uint8_t amoled_display_button_poll()
   if (amoled_pwr_clicks && now - amoled_pwr_last > AMOLED_CLICK_GAP) {
     const uint8_t n = amoled_pwr_clicks;
     amoled_pwr_clicks = 0;
-    if (n == 1) amoled_display_set_off(!amoled_disp_off);     // a single click
+    if (n == 1) {                                              // a single click
+      if (amoled_dark_toast) amoled_dark_toast = false;        // lit for a bubble: stay on
+      else amoled_display_set_off(!amoled_disp_off);
+    }
     else { amoled_pwr_multi_n = n; amoled_pwr_multi_dark = amoled_pwr_dark0; ev |= BOARD_BTN_PWR_MULTI; }
   }
 
@@ -356,7 +360,7 @@ static uint8_t amoled_display_button_poll()
       amoled_pwr_click_us = esp_timer_get_time();
       ev |= BOARD_BTN_PWR_CLICK;
     } else {
-      if (!amoled_pwr_clicks) amoled_pwr_dark0 = amoled_disp_off;
+      if (!amoled_pwr_clicks) amoled_pwr_dark0 = amoled_disp_off || amoled_dark_toast;
       amoled_pwr_last = now;
       if (++amoled_pwr_clicks >= 3) {                  // no x4: act at once
         amoled_pwr_clicks     = 0;

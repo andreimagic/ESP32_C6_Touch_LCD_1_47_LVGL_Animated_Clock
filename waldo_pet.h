@@ -398,6 +398,11 @@ static int         wl_from_stage = WS_POD;    // the stage before it (drawn unti
 static int         wl_anim_f   = 0;
 static bool        wl_open     = false;
 static int         wl_feed_f   = -1;          // feeding: an energy cell drops in
+static int         wl_wake_f   = -1;          // first visit of the morning: he stretches and yawns
+static int         wl_giggle_f = -1;          // a triple tap: he giggles, eyes shut, wiggling
+static int         wl_jump_f   = -1;          // a swipe up: a slow jump
+static int         wl_spr_x = 27, wl_spr_y = 40, wl_spr_vy = 36, wl_spr_vw = 31;   // where his visor is
+RTC_DATA_ATTR static int wl_morning_yday = -1;   // the day he last said good morning (kept in deep sleep)
 static lv_obj_t   *wl_hint_l   = nullptr;     // "hold: feed" / "hold: play"
 static lv_obj_t   *wl_hint_r   = nullptr;
 static lv_obj_t   *wl_stats    = nullptr;     // stats card (hold top middle)
@@ -406,14 +411,19 @@ static uint32_t    wl_stats_until = 0;
 // level it again and he walks back in. wl_dx shifts him sideways (grid cells).
 #define WALDO_TILT_OUT      0.707f    // sin 45°: sideways share of gravity to leave
 #define WALDO_TILT_IN       0.5f      // sin 30°: back under this to call him in
-#define WALDO_TILT_HOLD_MS  1000      // held this long, so a passing tilt does nothing
-#define WALDO_TILT_BACK_MS  400
+#define WALDO_TILT_HOLD_MS  500       // held this long, so a passing tilt only makes him sway
+#define WALDO_TILT_BACK_MS  200
+#define WALDO_TILT_LEAN     0.26f     // sin 15°: from here he leans downhill (feedback, no exit)
+#define WALDO_LEAN_PX       8         // how far he leans at the exit angle
 #define WALDO_AWAY_DX       96        // fully out of view
 #define WALDO_PEEK_DX       46        // half his face peeks in from the round edge
 static int         wl_dx       = 0;           // his sideways offset now
 static int         wl_dx_target = 0;
 static int         wl_away     = 0;           // 0 here, -1 out left, +1 out right
 static float       wl_tilt_f   = 0;           // smoothed sideways tilt (-1..1)
+static int         wl_lean     = 0;           // leaning downhill before he leaves (px, signed)
+// where he stands: leaning, with a little wobble while he leans
+static inline int waldo_lean_px() { return wl_lean ? wl_lean + ((wl_f / 2) % 2 ? 1 : 0) * (wl_lean > 0 ? 1 : -1) : 0; }
 static uint32_t    wl_tilt_since = 0;
 static bool        wl_tilt_armed = true;      // must be level again before the next exit
 static uint32_t    wl_peek_at  = 0, wl_peek_until = 0;
@@ -712,33 +722,36 @@ static void gsprite_scarf(int fr, int ox, int oy)
   for (int y = 48; y <= 50; y++) for (int x = 10; x < 54; x++)    // just under the collar line
     if (WALDO_FRAMES[fr][y * 64 + x]) gput(ox + x, oy + y, red);
 }
-// The grown-up's costume today: judo after a big day, coffee first thing
+
+// The grown-up's clothes today: his judo gi (headband, black belt) all day
+// after a big step day (1.5x the goal, today or yesterday), else the explorer
 static int waldo_costume_base()
 {
-  const time_t t = time(nullptr); struct tm tm; localtime_r(&t, &tm);
   const uint32_t big = cfg.step_goal + cfg.step_goal / 2;
   if (steps_today() >= big || steps_yesterday() >= big) return WF_JUDO_HAPPY;
-  if (tm.tm_hour >= 6 && tm.tm_hour < 10 && steps_today() < 300) return WF_COFFEE_HAPPY;
   return WF_ADULT_HAPPY;
 }
 
 // ── Pastimes (Waldorf-inspired) ──────────────────────────────────────────────
 //  When he is content and awake in his room, he busies himself with something,
 //  changing every 3 minutes: knitting, drawing, blocks, guitar, drums, and
-//  reading once grown up (or nothing in particular). What he makes stays: the
-//  scarf grows a stripe per knitting session, drawings hang on the wall, the
-//  block tower grows. Guitar and drums only by day (9–19), with a short riff
-//  or beat when one starts on screen.
-enum { PT_NONE, PT_KNIT, PT_DRAW, PT_BLOCKS, PT_GUITAR, PT_DRUMS, PT_READ };
+//  once grown up reading and judo practice on tatami (or nothing in
+//  particular). What he makes stays: the scarf grows a stripe per knitting
+//  session, drawings hang on the wall, the block tower grows. Guitar, drums
+//  and judo only by day (9–19); guitar and drums with a short riff or beat
+//  when one starts on screen.
+enum { PT_NONE, PT_KNIT, PT_DRAW, PT_BLOCKS, PT_GUITAR, PT_DRUMS, PT_READ, PT_JUDO };
 static int wl_pastime = PT_NONE;
 static int waldo_pastime_pick()
 {
-  if (wl_stage < WS_CHILD || wl_need_shown || waldo_night() || millis() < wl_say_until) return PT_NONE;
+  // (talking doesn't interrupt: his speech bubble simply shows on top)
+  if (wl_stage < WS_CHILD || wl_need_shown || waldo_night()) return PT_NONE;
   const time_t t = time(nullptr); struct tm tm; localtime_r(&t, &tm);
-  int list[8], n = 0;
+  int list[10], n = 0;
   list[n++] = PT_NONE; list[n++] = PT_KNIT; list[n++] = PT_DRAW; list[n++] = PT_BLOCKS;
   if (tm.tm_hour >= 9 && tm.tm_hour < 19) { list[n++] = PT_GUITAR; list[n++] = PT_DRUMS; }
   if (wl_stage == WS_ADULT) list[n++] = PT_READ;
+  if (wl_stage == WS_ADULT && tm.tm_hour >= 9 && tm.tm_hour < 19) list[n++] = PT_JUDO;
   const uint32_t slot = (uint32_t)t / (waldo_fast() ? 30 : 180);
   return list[(slot * 2654435761u >> 7) % n];
 }
@@ -749,6 +762,7 @@ static void waldo_pastime_done(int pt)       // a session ended: keep what it ma
     case PT_DRAW:   waldo_l.drawn++; break;
     case PT_BLOCKS: waldo_l.built++; break;
     case PT_READ:   waldo_l.reads++; break;
+    case PT_JUDO:   break;                   // practice: happier, nothing to keep
     default: return;
   }
   waldo_l.happy = min(100.0f, waldo_l.happy + 3);
@@ -858,6 +872,76 @@ static void decor_gallery()
     else { grect(x + 2, y + 3, x + 8, y + 6, RGB(10, 10, 20)); gput(x + 3, y + 4, RGB(70, 150, 255)); gput(x + 6, y + 4, RGB(70, 150, 255)); }
   }
 }
+// Judo practice (a pastime): tatami on the floor and a scroll on the wall
+static void decor_dojo()
+{
+  const uint16_t mat = RGB(196, 188, 116), mat2 = RGB(182, 176, 104), edge = RGB(44, 56, 46);
+  grect(0, 80, WG, WG, mat);
+  // rows of 2:1 mats, alternate rows offset by half a mat (the usual laying)
+  for (int r = 0; r < 3; r++) {
+    const int y0 = 80 + r * 13, y1 = min(WG, y0 + 13);
+    const int off = (r % 2) ? -13 : 0;
+    for (int x0 = off; x0 < WG; x0 += 26) {
+      grect(x0 + 1, y0 + 1, x0 + 25, y1 - 1, ((x0 / 26 + r) % 2) ? mat : mat2);
+      for (int y = y0 + 3; y < y1 - 1; y += 3) grect(x0 + 2, y, x0 + 24, y + 1, RGB(170, 164, 98));   // weave
+      grect(x0, y0, x0 + 26, y0 + 1, edge); grect(x0, y1 - 1, x0 + 26, y1, edge);                       // cloth borders
+      grect(x0, y0, x0 + 1, y1, edge);
+    }
+  }
+  // hanging scroll: wooden rods, cream paper, one brush stroke and a red seal
+  const int sx = 46, sy = 8;
+  grect(sx - 1, sy, sx + 13, sy + 2, RGB(110, 76, 46)); grect(sx + 5, sy - 4, sx + 7, sy, RGB(60, 50, 40));
+  grect(sx, sy + 2, sx + 12, sy + 26, RGB(240, 232, 208));
+  grect(sx + 5, sy + 5, sx + 8, sy + 20, RGB(24, 24, 30));
+  gline(sx + 3, sy + 10, sx + 10, sy + 7, RGB(24, 24, 30), 2); gline(sx + 6, sy + 14, sx + 2, sy + 19, RGB(24, 24, 30), 2);
+  gline(sx + 7, sy + 14, sx + 11, sy + 18, RGB(24, 24, 30), 2);
+  grect(sx + 8, sy + 21, sx + 11, sy + 24, RGB(200, 40, 40));
+  grect(sx - 1, sy + 26, sx + 13, sy + 28, RGB(110, 76, 46));
+}
+// Birthdays from config.ini [birthdays]: bunting, balloons, a cake with candles, confetti
+static bool waldo_bday()
+{
+  static uint32_t at = 0; static bool v = false;
+  if (!at || millis() - at > 60000UL) { at = millis() | 1; v = is_birthday_today(); }
+  return v;
+}
+static void decor_birthday(bool workshop, bool balloons = true)
+{
+  static const uint16_t C[5] = { RGB(255, 90, 100), RGB(255, 210, 70), RGB(90, 180, 255), RGB(130, 220, 120), RGB(200, 120, 255) };
+  // bunting
+  for (int x = 0; x < WG; x++) gput(x, 4 + (int)(4 * sinf(x * 3.1416f / WG)), RGB(230, 230, 236));
+  for (int i = 0, x = 3; x < WG - 6; x += 10, i++) {
+    const int y = 5 + (int)(4 * sinf((x + 3) * 3.1416f / WG));
+    for (int r = 0; r < 6; r++) grect(x + r * 0.5f, y + r, x + 7 - r * 0.5f, y + r + 1, C[i % 5]);
+  }
+  if (!workshop && balloons) {                                       // balloons by the window (not over the scroll / menu board)
+    const float bob = sinf(wl_f / 12.0f * 6.283f) * 0.8f;
+    gline(51, 26 + bob, 54, 44, RGB(220, 220, 230)); gline(59, 22 - bob, 54, 44, RGB(220, 220, 230));
+    gdisc(51, 21 + bob, 4.5f, C[0]); gput(50, 19 + bob, RGB(255, 200, 200));
+    gdisc(59, 17 - bob, 4.5f, C[2]); gput(58, 15 - bob, RGB(200, 230, 255));
+  }
+  // cake on the floor (on the bench in the workshop)
+  const int cx = 99, cy = workshop ? 84 : 100;
+  grect(cx - 13, cy, cx + 13, cy + 2, RGB(235, 235, 242));
+  grect(cx - 11, cy - 10, cx + 11, cy, RGB(240, 150, 170));
+  grect(cx - 11, cy - 10, cx + 11, cy - 8, RGB(255, 246, 236));
+  for (int x = cx - 10; x < cx + 11; x += 3) grect(x, cy - 8, x + 1, cy - 6, RGB(255, 246, 236));   // drips
+  grect(cx - 7, cy - 16, cx + 7, cy - 10, RGB(255, 246, 236));
+  for (int x = cx - 6; x < cx + 7; x += 3) gput(x, cy - 13, C[(x / 3) % 5]);                        // sprinkles
+  for (int k = 0; k < 3; k++) {                                      // candles, flickering
+    const int x = cx - 4 + k * 4;
+    grect(x, cy - 21, x + 1, cy - 16, C[(k + 2) % 5]);
+    const bool fl = ((wl_f + k * 2) % 6) < 3;
+    gput(x, cy - 22, RGB(255, 200, 60)); gput(x, cy - 23, fl ? RGB(255, 240, 150) : RGB(255, 150, 50));
+    if (fl) gput(x, cy - 24, RGB(255, 250, 200));
+  }
+  // confetti drifting down (a dozen pieces: few tiles change each frame)
+  for (int i = 0; i < 12; i++) {
+    const float y = fmodf(i * 29.0f + wl_f * 0.7f, 110.0f) + 6;
+    const float x = fmodf(i * 37.0f + 6 * sinf((wl_f + i * 9) / 10.0f), (float)WG);
+    if ((i + wl_f / 4) % 2) grect(x, y, x + 2, y + 1, C[i % 5]); else grect(x, y, x + 1, y + 2, C[i % 5]);
+  }
+}
 // Calendar decorations in his room
 static void decor_calendar()
 {
@@ -928,6 +1012,68 @@ static void waldo_evolution_done()
   waldo_bg_tick(nullptr);                              // the clock's badge goes now
   const int p = wd_pending();                          // then any discovery waiting
   if (p >= 0) wd_adv_start(p, false);
+}
+// Swipe up: a slow jump (~3 s at 7 frames a second). Crouch with eyes shut, up
+// in a slow arc with a "wow" face, a soft landing with a little squash and dust.
+#define WL_JUMP_N 20
+static int waldo_jump_dy(int f)
+{
+  if (f < 3)  return 2;                                         // crouch
+  if (f < 17) return -(int)lroundf(20.0f * sinf((f - 3) / 14.0f * 3.1416f));   // the arc
+  return f == 17 ? 2 : (f == 18 ? 1 : 0);                       // landing
+}
+static void waldo_jump_pose(int base, int &fr)
+{
+  const int f = wl_jump_f;
+  if (f < 3) fr = base + 1;                                     // eyes shut, gathering
+  else if (f < 17) fr = base + 2;                               // wow!
+  else fr = base;
+}
+// The shadow on the floor (shrinks as he rises) and dust when he lands
+static void waldo_jump_floor(int px, int floor_y)
+{
+  const int f = wl_jump_f; if (f < 0) return;
+  const int h = -min(0, waldo_jump_dy(f));
+  const float rx = 16.0f - h * 0.25f;
+  for (int y = floor_y - 1; y <= floor_y + 1; y++)
+    for (int x = (int)(px + 32 - rx); x <= (int)(px + 32 + rx); x++) {
+      const float a = (x + 0.5f - (px + 32)) / rx, b = (y - floor_y) / 1.6f;
+      if (a * a + b * b <= 1) gput(x, y, RGB(36, 28, 26));
+    }
+  if (f >= 17)                                                  // dust puffs, drifting out
+    for (int sx = -1; sx <= 1; sx += 2)
+      for (int k = 0; k < 2; k++) {
+        const int x = px + 32 + sx * (24 + (f - 17) * 3 + k * 2), y = floor_y - 1 - k - (f - 17);
+        gput(x, y, RGB(210, 200, 190)); gput(x + sx, y, RGB(180, 170, 160));
+      }
+}
+
+// Morning stretch: still asleep, eyes shut; up on tiptoe with a yawn; down
+static void waldo_wake_pose(int base, int &fr, int &dy)
+{
+  const int f = wl_wake_f;
+  if (f < 6)       { fr = base + 3; dy = 0; }                  // sleepy, eyes closed
+  else if (f < 16) { fr = base + 2; dy = -min(6, (f - 5) * 2); }   // stretching up, a big yawn
+  else             { fr = base + 1; dy = -max(0, 6 - (f - 15) * 2); }   // settle back, blinking
+}
+static void waldo_morning_say()
+{
+  static char buf[48];
+  if (wl_stage == WS_BABY) { waldo_say("mo-ning!\nbip!", 3000); waldo_chirp(4, true); return; }
+  char g[16]; steps_fmt(g, sizeof(g), cfg.step_goal);
+  snprintf(buf, sizeof(buf), "Good morning!\nLet's walk %s\nsteps today!", g);
+  waldo_say(buf, 4200);
+  waldo_chirp(5, false);
+}
+// The first visit between 5 and 12 o'clock each day starts the morning stretch
+static bool waldo_morning_start()
+{
+  if (wl_stage == WS_POD || waldo_night() || wl_wake_f >= 0) return false;
+  const time_t t = time(nullptr); struct tm tm; localtime_r(&t, &tm);
+  if (tm.tm_year < 120 || tm.tm_hour < 5 || tm.tm_hour >= 12 || tm.tm_yday == wl_morning_yday) return false;
+  wl_morning_yday = tm.tm_yday;
+  wl_wake_f = 0;
+  return true;
 }
 static int waldo_mood_frame(int base_happy, bool blink, bool wow, bool sad)
 {
@@ -1003,12 +1149,19 @@ static void waldo_render()
     }
     case WS_BABY: {
       scene_workshop(false, 0);
+      if (waldo_bday()) decor_birthday(true);
       const int hop = (wl_f % 16 < 4 && talking) ? -((int)(wl_f % 4 == 2 ? 2 : 1)) : 0;
       const bool sad = hot || wl_need_shown == WALDO_NEED_SICK || wl_need_shown == WALDO_NEED_HUNGRY;
-      const int fr = night ? WF_BABY_SLEEPY
-                   : waldo_mood_frame(WF_BABY_HAPPY, blink, (talking && (wl_f % 8 < 4)) || wl_feed_f >= 0, sad);
-      gsprite(fr, 27 + wl_dx, 22 + hop - waldo_side_bounce());
-      if (hot) props_hot(27 + wl_dx, 22);
+      int fr = night ? WF_BABY_SLEEPY
+             : waldo_mood_frame(WF_BABY_HAPPY, blink || wl_giggle_f >= 0, (talking && (wl_f % 8 < 4)) || wl_feed_f >= 0, sad);
+      int wdy = 0;
+      if (wl_wake_f >= 0) waldo_wake_pose(WF_BABY_HAPPY, fr, wdy);
+      if (wl_jump_f >= 0) { waldo_jump_pose(WF_BABY_HAPPY, fr); wdy = waldo_jump_dy(wl_jump_f); }
+      const int px = 27 + wl_dx + waldo_lean_px() + (wl_giggle_f >= 0 ? ((wl_giggle_f / 2) % 2 ? 1 : -1) : 0), py = 22 + hop - waldo_side_bounce() + wdy;
+      if (wl_jump_f >= 0) waldo_jump_floor(px, 22 + 60);          // on the bench
+      gsprite(fr, px, py);
+      wl_spr_x = px; wl_spr_y = py; wl_spr_vy = 39; wl_spr_vw = 28;
+      if (hot) props_hot(27 + wl_dx + waldo_lean_px(), 22);
       break;
     }
     default: {
@@ -1017,9 +1170,11 @@ static void waldo_render()
         const int season = waldo_season();
         scene_walk_bg(season);
         const int bounce = (int)((wl_f % 4) == 2 ? 2 : (wl_f % 4) ? 1 : 0);
-        const int fr = adult ? (blink ? WF_ADULT_BLINK : WF_ADULT_HAPPY) : (blink ? WF_CHILD_BLINK : WF_CHILD_HAPPY);
-        if (adult && season == 3) gsprite_scarf(fr, 27 + wl_dx, 38 - bounce);
-        else gsprite(fr, 27 + wl_dx, 38 - bounce);
+        const bool bl = blink;
+        const int fr = adult ? (bl ? WF_ADULT_BLINK : WF_ADULT_HAPPY) : (bl ? WF_CHILD_BLINK : WF_CHILD_HAPPY);
+        if (adult && season == 3) gsprite_scarf(fr, 27 + wl_dx + waldo_lean_px(), 38 - bounce);
+        else gsprite(fr, 27 + wl_dx + waldo_lean_px(), 38 - bounce);
+        wl_spr_x = 27 + wl_dx + waldo_lean_px(); wl_spr_y = 38 - bounce; wl_spr_vy = adult ? 36 : 41; wl_spr_vw = adult ? 31 : 33;
         scene_walk_fg(season);
         break;
       }
@@ -1029,31 +1184,67 @@ static void waldo_render()
         gsprite(adult ? WF_ADULT_SLEEP : WF_CHILD_SLEEP, 27, 34 - breath);
         scene_bedroom_fg();
       } else {
-        scene_room();
-        decor_gallery();
-        decor_calendar();
         // walking sideways (tilt) or out of view: no pastime props, a walking bounce
         const bool roaming = wl_dx != 0 || wl_dx_target != 0;
-        const int pt  = roaming ? PT_NONE : wl_pastime;
+        const int pt  = (roaming || wl_wake_f >= 0 || wl_jump_f >= 0) ? PT_NONE : wl_pastime;
         const int bob = roaming ? -waldo_side_bounce() : (int)lroundf(sinf(wl_f / 16.0f * 6.283f * 2));
+        scene_room();
+        if (pt == PT_JUDO) decor_dojo();                       // tatami and a scroll, only while he practises
+        decor_gallery();
+        if (waldo_bday()) decor_birthday(false, pt != PT_JUDO); else decor_calendar();
+        if (pt == PT_JUDO) {                                   // judo practice: stance, sway, bow, kiai
+          const int k = wl_f % 32;
+          int fr = WF_JUDO_HAPPY, dx = 0, dy = 0;
+          if (k < 8)       { fr = k == 6 ? WF_JUDO_BLINK : WF_JUDO_HAPPY; }
+          else if (k < 16) { dx = ((k - 8) / 2) % 2 ? 2 : -2; dy = (k % 2); }
+          else if (k < 22) { dy = k < 18 ? 2 : (k < 20 ? 4 : 2); fr = WF_JUDO_BLINK; }   // a bow
+          else if (k < 26) { fr = WF_JUDO_WOW; dy = -2; }                                // kiai!
+          gsprite(fr, 27 + dx, 40 + dy);
+          wl_spr_x = 27 + dx; wl_spr_y = 40 + dy; wl_spr_vy = 36; wl_spr_vw = 31;
+          if (k >= 22 && k < 26)                               // effort lines either side
+            for (int i = 0; i < 3; i++) {
+              gline(22 + dx, 60 + i * 6, 16 + dx, 58 + i * 6, RGB(255, 240, 200));
+              gline(96 + dx, 60 + i * 6, 102 + dx, 58 + i * 6, RGB(255, 240, 200));
+            }
+          break;
+        }
         if (pt == PT_GUITAR || pt == PT_DRUMS) {          // the band pastimes
           const int fr = pt == PT_GUITAR ? (blink ? WF_GUITAR_BLINK : (wl_f % 2 ? WF_GUITAR1 : WF_GUITAR0))
                                                  : ((wl_f % 12) >= 10 ? WF_DRUM_WOW : (wl_f % 2 ? WF_DRUM1 : WF_DRUM0));
           gsprite(fr, 27, (pt == PT_GUITAR ? 38 : 40) + (wl_f % 2));
+          wl_spr_x = -100;                                   // band sprites: no stretch lines
           props_pastime(pt, 27, 40);
           break;
         }
-        const int pox = (pt == PT_DRAW ? 15 : 27) + wl_dx;
+        const int pox = (pt == PT_DRAW ? 15 : 27) + wl_dx + waldo_lean_px();
         const int base = adult ? waldo_costume_base() : WF_CHILD_HAPPY;
         const bool sad = hot || wl_need_shown == WALDO_NEED_SICK || wl_need_shown == WALDO_NEED_HUNGRY;
         const bool sleepy = wl_need_shown == WALDO_NEED_SLEEPY;
-        int fr = waldo_mood_frame(base, blink, (talking && (wl_f % 10 < 3)) || wl_feed_f >= 0, sad);
+        int fr = waldo_mood_frame(base, blink || wl_giggle_f >= 0, (talking && (wl_f % 10 < 3)) || wl_feed_f >= 0, sad);
         if (sleepy && !blink) fr = base + 3;
-        gsprite(fr, pox, 40 + bob);
-        if (hot) props_hot(pox, 40 + bob);
+        int wdy = 0;
+        if (wl_wake_f >= 0) waldo_wake_pose(base, fr, wdy);
+        if (wl_jump_f >= 0) { waldo_jump_pose(base, fr); wdy = waldo_jump_dy(wl_jump_f) - bob; }
+        const int px = pox + (wl_giggle_f >= 0 ? ((wl_giggle_f / 2) % 2 ? 1 : -1) : 0);
+        if (wl_jump_f >= 0) waldo_jump_floor(px, 40 + 62);           // his shadow on the floor
+        gsprite(fr, px, 40 + bob + wdy);
+        wl_spr_x = px; wl_spr_y = 40 + bob + wdy; wl_spr_vy = adult ? 36 : 41; wl_spr_vw = adult ? 31 : 33;
+        if (hot) props_hot(pox, 40 + bob + wdy);
         else props_pastime(pt, pox, 40 + bob);
       }
     }
+  }
+  if (wl_giggle_f >= 0 && ++wl_giggle_f > 14) wl_giggle_f = -1;   // ~2 s of giggling
+  if (wl_jump_f >= 0 && ++wl_jump_f >= WL_JUMP_N) wl_jump_f = -1;
+  if (wl_wake_f >= 0) {                                // morning stretch: a yawn, then good morning
+    const int f = wl_wake_f++;
+    if (f >= 8 && f < 16 && wl_spr_x > -64)            // stretch lines either side of him
+      for (int sx = -1; sx <= 1; sx += 2)
+        for (int i = 0; i < 3; i++) {
+          const int x = wl_spr_x + 32 + sx * (35 + (f % 2)), y = wl_spr_y + 18 + i * 7;
+          gline(x, y, x + sx * 5, y - 3 + i * 3, RGB(255, 240, 200));
+        }
+    if (f >= 22) { wl_wake_f = -1; waldo_morning_say(); }
   }
   if (wl_feed_f >= 0) {                                // feeding: an energy cell drops in
     const int f = wl_feed_f++;
@@ -1151,7 +1342,11 @@ static void waldo_greet()
                                         "bzz bzz?", "dada-\nbeep!" };
   static char buf[64];
   if (wl_stage == WS_POD) return;
-  if (wl_stage == WS_BABY) { waldo_restored = false; waldo_say(BABBLE[random(0, 6)]); waldo_chirp(4, true); return; }
+  if (wl_stage == WS_BABY) {
+    waldo_restored = false;
+    if (waldo_morning_start()) return;                  // first visit this morning: a stretch first
+    waldo_say(BABBLE[random(0, 6)]); waldo_chirp(4, true); return;
+  }
   if (waldo_night()) return;                          // asleep
   if (waldo_milestone_line) {
     waldo_say(waldo_milestone_line, 4000); waldo_milestone_line = nullptr;
@@ -1160,10 +1355,12 @@ static void waldo_greet()
   if (waldo_restored) { waldo_restored = false; waldo_say("I remember\nyou, partner!", 4000); waldo_chirp(5, false); return; }
   if (waldo_say_fun)  { waldo_say_fun = false;  waldo_say("That was\nfun!"); waldo_chirp(3, false); return; }
   if (waldo_say_goal) { waldo_say_goal = false; waldo_say("GOAL!\nYee-haw!"); waldo_chirp(4, false); return; }
+  if (!waldo_bday() && waldo_morning_start()) return;     // first visit this morning: stretch, then greet
   const time_t t = time(nullptr); struct tm tm; localtime_r(&t, &tm);
   char st[16]; steps_fmt(st, sizeof(st), steps_today());
   const bool adult = wl_stage == WS_ADULT;
-  if (tm.tm_mon == 11 && tm.tm_mday <= 6)        snprintf(buf, sizeof(buf), "Sint is\ncoming!");
+  if (waldo_bday())                              snprintf(buf, sizeof(buf), "Happy\nbirthday!");
+  else if (tm.tm_mon == 11 && tm.tm_mday <= 6)   snprintf(buf, sizeof(buf), "Sint is\ncoming!");
   else if (tm.tm_mon == 11 && tm.tm_mday == 31)  snprintf(buf, sizeof(buf), "Happy\nNew Year!");
   else if (tm.tm_mon == 11)                      snprintf(buf, sizeof(buf), "Ho ho\nhowdy!");
   else if (tm.tm_mon == 0 && tm.tm_mday == 1)    snprintf(buf, sizeof(buf), "Happy\nNew Year!");
@@ -1221,16 +1418,11 @@ static void waldo_come_back()
 static void waldo_tilt_tick()
 {
   const uint32_t now = millis();
-  float s = 0;
-  if (cfg.waldo_tilt && imuReady) {
-    imu.update();
-    imu.getAccel(&accelData); BOARD_IMU_REMAP(accelData);
-    const float ax = accelData.accelX, ay = accelData.accelY, az = accelData.accelZ;
-    const float g = sqrtf(ax * ax + ay * ay + az * az);
-    if (g > 0.3f) s = ay / g;                       // sideways share of gravity, whatever way it's held
-  }
-  wl_tilt_f = wl_tilt_f * 0.6f + s * 0.4f;          // smooth out steps and wrist swings
+  // sideways share of gravity, read 25 times a second (with the step detector)
+  // and already smoothed there (~0.15 s) against steps and wrist swings
+  wl_tilt_f = (cfg.waldo_tilt && imuReady) ? imu_side_f : 0.0f;
   const float t = fabsf(wl_tilt_f);
+  int lean_to = 0;                                  // leaning downhill: instant feedback
 
   if (!waldo_can_roam()) {
     if (wl_away && (waldo_night() || !cfg.waldo_tilt)) { wl_away = 0; wl_dx = wl_dx_target = 0; }   // bedtime: he's in bed
@@ -1239,16 +1431,22 @@ static void waldo_tilt_tick()
     if (!wl_tilt_armed) {                           // called back by a hold: level first
       if (t < WALDO_TILT_IN) wl_tilt_armed = true;
       wl_tilt_since = 0;
-    } else if (t >= WALDO_TILT_OUT) {
-      if (!wl_tilt_since) wl_tilt_since = now;
-      else if (now - wl_tilt_since >= WALDO_TILT_HOLD_MS) {
-        static const char *const BYE[] = { "Wheee!", "Whoa, downhill!", "Off I go!", "See you!" };
-        waldo_say(wl_stage == WS_BABY ? "wheee!" : BYE[random(0, 4)], 1500);
-        wl_away = wl_tilt_f > 0 ? -1 : 1;           // y > 0: the left side is down (as in the games)
-        wl_tilt_since = 0;
-        wl_peek_at = now + (uint32_t)random(12000, 20000);
-      }
-    } else wl_tilt_since = 0;
+    } else {
+      if (t > WALDO_TILT_LEAN)                      // he leans downhill as you tilt
+        lean_to = (wl_tilt_f > 0 ? -1 : 1) *
+                  (int)lroundf(min(1.0f, (t - WALDO_TILT_LEAN) / (WALDO_TILT_OUT - WALDO_TILT_LEAN)) * WALDO_LEAN_PX);
+      if (t >= WALDO_TILT_OUT) {
+        if (!wl_tilt_since) wl_tilt_since = now;
+        else if (now - wl_tilt_since >= WALDO_TILT_HOLD_MS) {
+          static const char *const BYE[] = { "Wheee!", "Whoa, downhill!", "Off I go!", "See you!" };
+          waldo_say(wl_stage == WS_BABY ? "wheee!" : BYE[random(0, 4)], 1500);
+          wl_away = wl_tilt_f > 0 ? -1 : 1;         // y > 0: the left side is down (as in the games)
+          wl_tilt_since = 0;
+          wl_peek_at = now + (uint32_t)random(12000, 20000);
+          wl_dx += wl_lean; wl_lean = lean_to = 0;  // he slides on from where he leaned
+        }
+      } else wl_tilt_since = 0;
+    }
   } else {
     if (t < WALDO_TILT_IN) {                        // level again: he comes back
       if (!wl_tilt_since) wl_tilt_since = now;
@@ -1256,7 +1454,11 @@ static void waldo_tilt_tick()
     } else wl_tilt_since = 0;
   }
 
-  int speed = 8;                                    // ~1.7 s across
+  // the lean follows the tilt, 2 px a frame
+  if (abs(lean_to - wl_lean) <= 2) wl_lean = lean_to; else wl_lean += lean_to > wl_lean ? 2 : -2;
+  // out: sliding downhill, faster and faster (~1 s); back: hurrying in, slowing
+  // at the end (~1 s); peeking: slow
+  int speed = wl_away ? min(22, 4 + abs(wl_dx) / 4) : max(3, min(14, abs(wl_dx) / 3 + 2));
   if (wl_away) {
     int target = WALDO_AWAY_DX;
     if (now < wl_peek_until) { target = WALDO_PEEK_DX; speed = 4; }
@@ -1462,6 +1664,7 @@ static bool waldo_round_over()
     case 4:  return !tl_running;                     // Tennis Letters
     case 5:  return !lr_running;                     // Letters Rain
     case 6:  return !sn_running;                     // Snake Letters
+    case 8:  return !tq_running || tq_phase == TQ_P_OVER;    // ToneQuest
     default: return !mr_running || mr_phase == MR_P_OVER;   // Math. Right?
   }
 }
@@ -1539,8 +1742,8 @@ static void waldo_play()
     waldo_say(b, 3500);
     return;
   }
-  static const int GAMES[] = { 4, 5, 6, APP_IDX_MATH };    // Tennis, Rain, Snake, Math. Right?
-  static int pick; pick = GAMES[random(0, 4)];
+  static const int GAMES[] = { 4, 5, 6, 8, APP_IDX_MATH };    // Tennis, Rain, Snake, ToneQuest, Math. Right?
+  static int pick; pick = GAMES[random(0, 5)];
   lv_async_call([](void *) {
     qs_close();
     show_apps();
@@ -1576,14 +1779,94 @@ static void waldo_stats_show()
   steps_fmt(a, sizeof(a), steps_today()); steps_fmt(b, sizeof(b), steps_yesterday()); steps_fmt(c, sizeof(c), steps_lifetime());
   const time_t now = time(nullptr);
   const uint32_t days = waldo_s.hatched_at && now > (time_t)waldo_s.hatched_at ? (uint32_t)(now - waldo_s.hatched_at) / waldo_day_s() : 0;
-  char chip[48]; amoled_pedo_diag(chip, sizeof(chip));     // step counter health, for checking on the device
   lv_label_set_text_fmt(lv_obj_get_child(wl_stats, 0),
     "Waldo, %s%s\n%lu days old\n\nToday      %s\nYesterday  %s\nLifetime   %s\n\n"
-    "Energy %d%%   Happy %d%%\nCells %lu   Games %lu   Snacks %lu\nDiscoveries %d of %d\n\n%s",
+    "Energy %d%%   Happy %d%%\nCells %lu   Games %lu   Snacks %lu\nDiscoveries %d of %d",
     STAGE[wl_stage & 3], waldo_fast() ? "  (FAST test)" : "", (unsigned long)days, a, b, c, (int)waldo_l.energy, (int)waldo_l.happy,
-    (unsigned long)waldo_l.cells, (unsigned long)waldo_l.games, (unsigned long)waldo_l.feeds, wd_count(), WD_N, chip);
+    (unsigned long)waldo_l.cells, (unsigned long)waldo_l.games, (unsigned long)waldo_l.feeds, wd_count(), WD_N);
   lv_obj_set_hidden(wl_stats, false);
   wl_stats_until = millis() + 8000;
+}
+// A tap on his screen only closes the stats card (taps do nothing else: holds
+// are pocket-safe)
+// Double tap: he says hello. Triple tap: he giggles (eyes shut, a wiggle, a
+// giggle of high notes). Taps are counted here (LVGL's own double/triple-click
+// events would both fire on a triple tap): ~0.4 s after the last tap the count
+// is read out, so a triple tap never says hello first. Taps never become a
+// hold, so the hold zones are untouched. Just for fun: no happiness, no stats.
+static void waldo_giggle_sound()
+{
+  if (!cfg.menu_sounds || waldo_night()) return;
+  static const uint16_t G[6] = { 1319, 1175, 1319, 1175, 1047, 1319 };
+  for (int i = 0; i < 6; i++) { wl_notes[i].freq = G[i]; wl_notes[i].ms = i == 5 ? 110 : 55; }
+  tune_stop();
+  tune_notes = wl_notes; tune_total = 6; tune_step = 0;
+  uint32_t delay_ms = 1;
+  if (!BOARD_SPEAKER_READY()) { BOARD_SPEAKER_WARM(SC_AMP_SETTLE_MS + 800); delay_ms = SC_AMP_SETTLE_MS; }
+  tune_timer = lv_timer_create(tune_tick_cb, delay_ms, nullptr);
+  lv_timer_set_repeat_count(tune_timer, -1);
+}
+static bool waldo_tap_busy()
+{
+  return wl_stage == WS_POD || wl_adv >= 0 || wl_anim == 1 || wl_anim == 2 ||
+         wl_wake_f >= 0 || wl_feed_f >= 0 || waldo_away();
+}
+static void waldo_taps(int n)
+{
+  if (n < 2 || !wl_bubble || waldo_tap_busy()) return;          // (his screen closed meanwhile: nothing)
+  if (waldo_night()) { waldo_say(wl_stage == WS_BABY ? "zzz..." : "Zzz...\nshh!", 1800); return; }
+  if (n == 2) {
+    static const char *const BABY[]  = { "ba!", "oo?", "bip!", "hi-hi!" };
+    static const char *const CHILD[] = { "Hi there!", "You found\nme!", "Bip?", "Hello,\nfriend!", "What's up?" };
+    static const char *const ADULT[] = { "Hello,\nfriend!", "At your\nservice!", "Hm?", "Need\nsomething?", "Bip bop!" };
+    if (wl_stage == WS_BABY) waldo_say(BABY[random(0, 4)], 1800);
+    else waldo_say((wl_stage == WS_ADULT ? ADULT : CHILD)[random(0, 5)], 2200);
+    waldo_chirp(2, wl_stage == WS_BABY);
+  } else {
+    static const char *const GIG[] = { "Hehe!", "That\ntickles!", "Hee hee!", "Hihi!" };
+    waldo_say(wl_stage == WS_BABY ? "hihihi!" : GIG[random(0, 4)], 2000);
+    wl_giggle_f = 0;
+    waldo_giggle_sound();
+  }
+}
+static uint8_t     wl_tap_n  = 0;
+static lv_timer_t *wl_tap_tm = nullptr;
+static void waldo_tap_cb(lv_event_t *e)
+{
+  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  if (touch_was_swipe()) return;
+  if (wl_stats && !lv_obj_is_hidden(wl_stats)) { lv_obj_set_hidden(wl_stats, true); wl_tap_n = 0; return; }
+  if (wl_tap_tm) { lv_timer_delete(wl_tap_tm); wl_tap_tm = nullptr; }
+  if (++wl_tap_n >= 3) { wl_tap_n = 0; waldo_taps(3); return; }   // a third tap: no need to wait
+  wl_tap_tm = lv_timer_create([](lv_timer_t *t) {
+    lv_timer_delete(t); wl_tap_tm = nullptr;
+    const int n = wl_tap_n; wl_tap_n = 0;
+    waldo_taps(n);
+  }, 400, nullptr);
+}
+// Swipe up: he jumps (slowly), with a rising "boing"
+static void waldo_jump_sound()
+{
+  if (!cfg.menu_sounds || waldo_night()) return;
+  static const uint16_t J[4] = { 392, 523, 659, 784 };
+  for (int i = 0; i < 4; i++) { wl_notes[i].freq = J[i]; wl_notes[i].ms = i == 3 ? 140 : 70; }
+  tune_stop();
+  tune_notes = wl_notes; tune_total = 4; tune_step = 0;
+  uint32_t delay_ms = 1;
+  if (!BOARD_SPEAKER_READY()) { BOARD_SPEAKER_WARM(SC_AMP_SETTLE_MS + 800); delay_ms = SC_AMP_SETTLE_MS; }
+  tune_timer = lv_timer_create(tune_tick_cb, delay_ms, nullptr);
+  lv_timer_set_repeat_count(tune_timer, -1);
+}
+static void waldo_swipe_cb(lv_event_t *)
+{
+  if (lv_indev_get_gesture_dir(lv_indev_active()) != LV_DIR_TOP) return;
+  if (wl_stats && !lv_obj_is_hidden(wl_stats)) return;
+  if (wl_jump_f >= 0 || waldo_tap_busy()) return;
+  if (waldo_night()) { waldo_say(wl_stage == WS_BABY ? "zzz..." : "Zzz...\nshh!", 1800); return; }
+  wl_giggle_f = -1;
+  wl_jump_f = 0;
+  waldo_jump_sound();
+  if (random(0, 3) == 0) waldo_say(wl_stage == WS_BABY ? "wheee!" : (random(0, 2) ? "Boing!" : "Up I go!"), 1800);
 }
 static void waldo_hold_cb(lv_event_t *e)
 {
@@ -1895,7 +2178,7 @@ static void waldo_open()
   lv_obj_align(wl_need, LV_ALIGN_BOTTOM_MID, 0, -30);
   lv_obj_set_hidden(wl_need, true);
 
-  // faint hints at 9 and 3 o'clock
+  // faint hints at 9 and 3 o'clock, centred on the screen's middle
   for (int i = 0; i < 2; i++) {
     lv_obj_t *h = lv_label_create(scr);
     lv_obj_set_style_text_font(h, &lv_font_montserrat_16, 0);
@@ -1906,7 +2189,7 @@ static void waldo_open()
     lv_obj_set_style_radius(h, 10, 0);
     lv_obj_set_style_pad_all(h, 5, 0);
     lv_label_set_text(h, i ? "hold\nplay\n" LV_SYMBOL_PLAY : "hold\nfeed");
-    lv_obj_align(h, i ? LV_ALIGN_RIGHT_MID : LV_ALIGN_LEFT_MID, i ? -26 : 26, 40);
+    lv_obj_align(h, i ? LV_ALIGN_RIGHT_MID : LV_ALIGN_LEFT_MID, i ? -26 : 26, 0);   // level with the centre
     (i ? wl_hint_r : wl_hint_l) = h;
   }
   // stats card (hold the top middle)
@@ -1954,10 +2237,12 @@ static void waldo_open()
   lv_obj_set_clickable(touch, true);
   lv_obj_set_gesture_bubble(touch, false);
   lv_obj_add_event_cb(touch, waldo_hold_cb, LV_EVENT_LONG_PRESSED, nullptr);
+  lv_obj_add_event_cb(touch, waldo_tap_cb, LV_EVENT_CLICKED, nullptr);
+  lv_obj_add_event_cb(touch, waldo_swipe_cb, LV_EVENT_GESTURE, nullptr);   // swipe up: a jump     // a tap closes the stats card
 
-  wl_f = 0; wl_anim = 0; wl_need_shown = 0; wl_say_until = 0; wl_next_chat = 0; wl_feed_f = -1;
+  wl_f = 0; wl_anim = 0; wl_need_shown = 0; wl_say_until = 0; wl_next_chat = 0; wl_feed_f = -1; wl_giggle_f = -1; wl_jump_f = -1;
   wl_pastime = PT_NONE;
-  wl_dx = wl_dx_target = 0; wl_away = 0; wl_tilt_f = 0; wl_tilt_since = 0;
+  wl_dx = wl_dx_target = 0; wl_away = 0; wl_tilt_f = 0; wl_tilt_since = 0; wl_lean = 0;
   wl_tilt_armed = true; wl_peek_at = wl_peek_until = 0; wl_back_say = false;
   waldo_life_update();
   wl_stage = waldo_stage();

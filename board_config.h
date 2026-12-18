@@ -172,8 +172,8 @@
   //                letting go cancels, reaching 0 makes the PMIC cut every
   //                rail (PWR turns it back on; alarms cannot fire)
   //   PWR  6 s     the PMIC's own hard power-off
-  //   BOOT short   back to the home clock from any screen
-  //   BOOT 1.5 s   Waldo, the step-powered pet (waldo_pet.h); on his screen: Settings
+  //   BOOT short   back to the home clock from any screen; on the home clock: Waldo (waldo_pet.h)
+  //   BOOT 1.5 s   the Settings menu, from any screen
   //   BOOT + PWR   hold BOOT, then PWR 1.5 s: USB download mode for flashing
   //                (this board has no RESET key — see board_amoled_drivers.h)
   //   BOOT         also wakes the board from deep sleep
@@ -243,6 +243,9 @@
   // pre-deep-sleep shutdown of panel, touch, amp and mics)
   #define BOARD_DISPLAY_OFF()         amoled_display_set_off(true)
   #define BOARD_DISPLAY_IS_OFF()      (amoled_disp_off)
+  // Lit only for a status bubble (mute, USB): a PWR click clears it = stay on
+  #define BOARD_DARK_TOAST_SET(v)     (amoled_dark_toast = (v))
+  #define BOARD_DARK_TOAST()          (amoled_dark_toast)
   // Shortcuts: what a BOARD_BTN_*_MULTI event was
   #define BOARD_PWR_MULTI_N()         (amoled_pwr_multi_n)
   #define BOARD_PWR_MULTI_DARK()      (amoled_pwr_multi_dark)
@@ -571,6 +574,8 @@
   #define BOARD_DISPLAY_WAKE()        do { } while (0)
   #define BOARD_DISPLAY_OFF()         do { } while (0)
   #define BOARD_DISPLAY_IS_OFF()      (false)
+  #define BOARD_DARK_TOAST_SET(v)     do { } while (0)
+  #define BOARD_DARK_TOAST()          (false)
   #define BOARD_PMIC_TEMP_C()         (NAN)                  // no power-management chip
   // The 1.47" boards' charger has no status line to a GPIO (only its LED),
   // so the firmware cannot tell charging from running on battery.

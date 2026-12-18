@@ -5242,12 +5242,19 @@ static void steps_add(uint32_t d)
 // 2 s, so a step is never counted twice. Deep sleep is the chip's alone.
 static uint32_t soft_steps = 0;          // steps counted since boot
 static uint32_t soft_seen  = 0;          // ...already folded in by steps_poll()
+// Sideways tilt (share of gravity, -1..1, smoothed), from the same 25 Hz
+// readings: Waldo's tilt walk-out uses it instead of reading the IMU itself
+static float imu_side_f = 0;
 static void soft_step_tick(lv_timer_t *)
 {
   if (!imuReady) return;
   imu.update();
   AccelData a; imu.getAccel(&a);
   const float g = sqrtf(a.accelX * a.accelX + a.accelY * a.accelY + a.accelZ * a.accelZ);
+  {
+    AccelData r = a; BOARD_IMU_REMAP(r);
+    imu_side_f = imu_side_f * 0.75f + (g > 0.3f ? r.accelY / g : 0.0f) * 0.25f;   // ~0.15 s
+  }
   static float avg = 1.0f;
   static bool  above = false;
   static uint32_t last_step = 0, pending = 0;
@@ -13056,9 +13063,9 @@ static void tq_popup_longpress_cb(lv_event_t *e)
   if (lv_event_get_code(e) != LV_EVENT_LONG_PRESSED) return;
   if (lv_indev_get_gesture_dir(lv_indev_active()) != LV_DIR_NONE) return;  // a swipe, not a hold
   lv_indev_wait_release(lv_indev_active());
-  tq_stop();                       // apps_carousel_build() reaps the popup below
+  tq_stop();                       // apps_carousel_build() / apps_close() reap the popup
   app_subphase = 0;
-  apps_carousel_build();
+  apps_game_exit();                // Waldo / Quick Settings / the games menu
 }
 
 static void tq_show_popup()
@@ -18295,37 +18302,105 @@ static void sc_feedback(int kind)
   lv_timer_set_repeat_count(tune_timer, -1);
 }
 
-// Mute toast: a small round badge at 12 o'clock with the speaker symbol
-// (red and crossed out = muted, white = sound on), shown for ~1.5 s on top of
-// whatever screen is open, then faded out. It lives on lv_layer_top(), so
-// screen changes do not disturb it; a second toggle replaces the first badge.
-static lv_obj_t *mute_toast_obj = nullptr;
-static void mute_toast(bool muted)
+// Status toast: a small round badge at 12 o'clock with one symbol (mute /
+// sound on, USB plugged in / unplugged), shown for ~1.5 s on top of whatever
+// screen is open, then faded out. It lives on lv_layer_top(), so screen
+// changes do not disturb it; a second toast replaces the first badge.
+// With the display off (AMOLED) the panel lights up for the badge alone, on
+// black, and goes dark again; a touch or a PWR click meanwhile keeps it on
+// (showing the screen that was open), and so does an alarm starting to ring.
+static lv_obj_t   *toast_obj      = nullptr;
+static lv_obj_t   *toast_cover    = nullptr;     // the black backdrop of a dark toast
+static lv_timer_t *toast_dark_tm  = nullptr;
+static uint32_t    toast_dark_t0  = 0;
+#define TOAST_DARK_MS 1700
+static void toast_dark_end(bool keep_on)
 {
-  if (mute_toast_obj) lv_obj_delete(mute_toast_obj);     // also drops its anims
-  lv_obj_t *b = lv_obj_create(lv_layer_top());
-  mute_toast_obj = b;
-  lv_obj_add_event_cb(b, [](lv_event_t *) { mute_toast_obj = nullptr; },
-                      LV_EVENT_DELETE, nullptr);
+  if (toast_dark_tm) { lv_timer_delete(toast_dark_tm); toast_dark_tm = nullptr; }
+  if (toast_cover) { lv_obj_delete(toast_cover); toast_cover = nullptr; }
+  BOARD_DARK_TOAST_SET(false);
+  if (!keep_on && !BOARD_DISPLAY_IS_OFF()) BOARD_DISPLAY_OFF();
+}
+static void toast_dark_cb(lv_timer_t *)
+{
+  const uint32_t el = millis() - toast_dark_t0;
+  if (BOARD_DISPLAY_IS_OFF())  { toast_dark_end(true); return; }     // turned off meanwhile
+  if (!BOARD_DARK_TOAST())     { toast_dark_end(true); return; }     // PWR click: stay on
+  if (alarm_cont || buzzer_active) { toast_dark_end(true); return; }  // something ringing: stay on
+  if (lv_display_get_inactive_time(nullptr) + 60 < el) { toast_dark_end(true); return; }    // touched: stay on
+  if (el >= TOAST_DARK_MS) toast_dark_end(false);                     // back to dark
+}
+static void status_toast(const char *sym, lv_color_t fg, lv_color_t bg, lv_color_t ring)
+{
+  const bool dark = BOARD_DISPLAY_IS_OFF() || toast_cover;
+  if (dark && !toast_cover) {
+    toast_cover = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(toast_cover);
+    lv_obj_set_size(toast_cover, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_style_bg_color(toast_cover, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(toast_cover, LV_OPA_COVER, 0);
+    lv_obj_set_clickable(toast_cover, false);
+  }
+  if (toast_obj) lv_obj_delete(toast_obj);                 // also drops its anims
+  lv_obj_t *b = lv_obj_create(lv_layer_top());             // created last: above the cover
+  toast_obj = b;
+  lv_obj_add_event_cb(b, [](lv_event_t *) { toast_obj = nullptr; }, LV_EVENT_DELETE, nullptr);
   lv_obj_set_clickable(b, false);           // never steals a touch
   lv_obj_set_scrollable(b, false);
   const int D = RUI(48, 84);
   lv_obj_set_size(b, D, D);
   lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
   lv_obj_set_style_pad_all(b, 0, 0);
-  lv_obj_set_style_bg_color(b, muted ? lv_color_make(60, 8, 8) : lv_color_make(20, 28, 56), 0);
+  lv_obj_set_style_bg_color(b, bg, 0);
   lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
   lv_obj_set_style_border_width(b, 2, 0);
-  lv_obj_set_style_border_color(b, muted ? lv_color_make(255, 70, 70)
-                                         : lv_color_make(120, 170, 255), 0);
+  lv_obj_set_style_border_color(b, ring, 0);
   lv_obj_align(b, LV_ALIGN_TOP_MID, 0, RUI(4, 18));
   lv_obj_t *ic = lv_label_create(b);
-  lv_label_set_text(ic, muted ? LV_SYMBOL_MUTE : LV_SYMBOL_VOLUME_MAX);
+  lv_label_set_text(ic, sym);
   lv_obj_set_style_text_font(ic, RUI(&lv_font_montserrat_24, &lv_font_montserrat_48), 0);
-  lv_obj_set_style_text_color(ic, muted ? lv_color_make(255, 70, 70) : lv_color_white(), 0);
+  lv_obj_set_style_text_color(ic, fg, 0);
   lv_obj_center(ic);
   lv_obj_fade_out(b, 300, 1300);
   lv_obj_delete_delayed(b, 1650);
+  if (dark) {
+    BOARD_DARK_TOAST_SET(true);
+    if (BOARD_DISPLAY_IS_OFF()) BOARD_DISPLAY_WAKE();       // draws the cover and the badge, then lights
+    toast_dark_t0 = millis();
+    lv_display_trigger_activity(nullptr);                   // touches count from now
+    if (toast_dark_tm) lv_timer_delete(toast_dark_tm);
+    toast_dark_tm = lv_timer_create(toast_dark_cb, 100, nullptr);
+  }
+}
+// Mute toast: the speaker symbol, red and crossed out = muted, white = sound on
+static void mute_toast(bool muted)
+{
+  status_toast(muted ? LV_SYMBOL_MUTE : LV_SYMBOL_VOLUME_MAX,
+               muted ? lv_color_make(255, 70, 70) : lv_color_white(),
+               muted ? lv_color_make(60, 8, 8) : lv_color_make(20, 28, 56),
+               muted ? lv_color_make(255, 70, 70) : lv_color_make(120, 170, 255));
+}
+// USB toast: a green bolt when the cable goes in, the battery (with its level)
+// when it comes out. Boards that can't sense the charger never show it.
+static void charge_toast(bool plugged)
+{
+  if (plugged) status_toast(LV_SYMBOL_CHARGE, lv_color_make(90, 220, 110),
+                            lv_color_make(10, 44, 18), lv_color_make(90, 220, 110));
+  else {
+    const int pct = battery_voltage_to_percent(BOARD_BATTERY_MV() / 1000.0f);
+    status_toast(battery_icon(pct), lv_color_white(), lv_color_make(20, 28, 56), lv_color_make(150, 150, 170));
+  }
+}
+// Every second: USB cable in or out -> the USB toast (the first look only remembers)
+static void charge_watch_cb(lv_timer_t *)
+{
+  static int prev = -1;
+  const int now = BOARD_CHARGE_STATE() != 0;
+  if (prev >= 0 && now != prev) {
+    Serial.printf("[USB] cable %s\n", now ? "plugged in" : "unplugged");
+    charge_toast(now);
+  }
+  prev = now;
 }
 
 // Glance: back to dark after `ms` unless the screen was touched meanwhile
@@ -18394,8 +18469,8 @@ static void sc_run(uint8_t act, bool dark)
     case SC_MUTE:                                  // apps / game / menu sounds; alarms still ring
       cfg.menu_sounds = !cfg.menu_sounds;
       save_config();
-      sc_feedback(cfg.menu_sounds ? 0 : 1);
-      mute_toast(!cfg.menu_sounds);
+      if (cfg.menu_sounds) sc_feedback(0);       // a tone only when sound comes back; muting is silent
+      mute_toast(!cfg.menu_sounds);              // the badge shows either way
       if (qs_vol_lbl) qs_volume_show(cfg.audio_volume);   // volume screen open: update it
       break;
     case SC_WIFI: {
@@ -19322,22 +19397,19 @@ static void home_screen_init(void)
     if (ev & BOARD_BTN_POWER_LONG) power_button_longpress();
     if (ev & BOARD_BTN_POWER_UP)   power_button_released();   // after: a release in the same read cancels
 #if BOARD_HAS_QUICK_SETTINGS
-    // BOOT click: home from anywhere; already on the home clock, it opens the
-    // Settings menu (as a hold does) instead of doing nothing
+    // BOOT click: home from anywhere; already on the home clock it opens Waldo
+    // (with the WaldoRF splash) on the AMOLED, the Settings menu elsewhere
+#if BOARD_HAS_PEDOMETER
+    if (ev & BOARD_BTN_HOME) { if (home_clock_visible()) waldo_splash_open(); else go_home(); }
+#else
     if (ev & BOARD_BTN_HOME) { if (home_clock_visible()) qs_menu_open_top(); else go_home(); }
+#endif
 #else
     if (ev & BOARD_BTN_HOME)       go_home();
 #endif
 #if BOARD_HAS_QUICK_SETTINGS
-#if BOARD_HAS_PEDOMETER
-    // BOOT hold: Waldo's screen (on Waldo's screen: the Settings menu)
-    if (ev & BOARD_BTN_SETTINGS) {
-      if (waldo_is_open()) { go_home(); qs_menu_open_top(); }
-      else waldo_splash_open();   // the WaldoRF splash fades in over this screen, he opens under it
-    }
-#else
+    // BOOT hold: the Settings menu, from any screen (Waldo's included)
     if (ev & BOARD_BTN_SETTINGS) { go_home(); qs_menu_open_top(); }
-#endif
     // Button shortcuts ([shortcuts] in config.ini, Settings -> Shortcuts)
     if (ev & BOARD_BTN_PWR_MULTI) {
       const bool dark = BOARD_PWR_MULTI_DARK();
@@ -19358,6 +19430,9 @@ static void home_screen_init(void)
   }, 20, nullptr);
 #endif
   battery_timer = lv_timer_create(battery_timer_callback, 1000, nullptr);
+#if BOARD_HAS_QUICK_SETTINGS
+  lv_timer_create(charge_watch_cb, 1000, nullptr);        // USB in / out: a toast, also on a dark display
+#endif
   wifi_timer    = lv_timer_create(wifi_poll_cb, 1000, nullptr);
   // apply_wifi_state() ran in setup() before this timer existed — pause it now
   // if the radio is in a steady state (AP / OFF) so it never ticks needlessly.
@@ -19866,6 +19941,11 @@ static bool pocket_busy()
 #endif
   return pocket_alarm_soon();
 }
+// Woken from pocket sleep by something that doesn't turn the display on (a
+// USB cable, a BOOT shortcut with its badge): WiFi stays down until the display
+// really comes on, and pocket sleep resumes after 15 s instead of the full timeout.
+static bool pocket_radio_parked = false;
+static bool pocket_fast         = false;
 static void pocket_sleep_run()
 {
   const uint32_t t0 = millis();
@@ -19912,7 +19992,12 @@ static void pocket_sleep_run()
   esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
   amoled_imu_accel_only(false);
   steps_poll();
-  if (radio) apply_wifi_state();                              // reconnects and re-syncs the clock
+  const bool still_dark = BOARD_DISPLAY_IS_OFF() && strcmp(why, "alarm") != 0;
+  if (radio) {
+    if (still_dark) pocket_radio_parked = true;               // stays down until the display comes on
+    else apply_wifi_state();                                  // reconnects and re-syncs the clock
+  }
+  pocket_fast = still_dark;
   Serial.printf("[POCKET] awake (%s) after %lu s, +%lu steps; CPU awake %.1f%% of the time, %.1f C on waking\n", why,
                 (unsigned long)((millis() - t0) / 1000), (unsigned long)(steps_today() - steps0),
                 total_us > 0 ? 100.0 * (double)awake_us / (double)total_us : 0.0, temp_c);
@@ -19920,10 +20005,16 @@ static void pocket_sleep_run()
 }
 static void pocket_sleep_check()
 {
-  if (!BOARD_DISPLAY_IS_OFF()) { pocket_dark_since = 0; return; }
+  if (!BOARD_DISPLAY_IS_OFF() && !BOARD_DARK_TOAST()) {        // the display is really on
+    pocket_dark_since = 0; pocket_fast = false;
+    if (pocket_radio_parked) { pocket_radio_parked = false; apply_wifi_state(); }
+    return;
+  }
+  if (!BOARD_DISPLAY_IS_OFF()) return;                        // lit only for a badge: still "dark"
   if (!pocket_dark_since) { pocket_dark_since = millis(); return; }
   if (!cfg.pocket_sleep) return;
-  if (millis() - pocket_dark_since < (uint32_t)cfg.pocket_sleep_timeout * 1000UL) return;
+  const uint32_t timeout_s = pocket_fast ? 15 : (uint32_t)cfg.pocket_sleep_timeout;
+  if (millis() - pocket_dark_since < timeout_s * 1000UL) return;
   static uint32_t checked = 0;                                // busy (e.g. charging all night):
   if (millis() - checked < 2000) return;                      // look again every 2 s, not every loop
   checked = millis();

@@ -6,7 +6,7 @@ PAL = {
  0:None,'K':(48,34,28),'T':(226,196,155),'t':(196,160,116),'u':(170,134,94),'h':(244,224,194),
  'W':(242,243,246),'G':(196,200,208),'g':(150,155,166),'B':(6,7,14),'L':(64,150,255),'b':(26,90,215),
  'q':(18,58,160),'w':(255,255,255),'c':(160,210,255),'k':(22,22,24),'d':(88,56,34),'D':(128,86,50),
- 'n':(28,46,112),'R':(160,40,52),'P':(236,110,110),'N':(46,70,150),'s':(240,214,180),'r':(220,64,64),
+ 'n':(28,46,112),'R':(160,40,52),'P':(236,110,110),'N':(46,70,150),'s':(240,214,180),'r':(220,64,64),'gi':(236,232,220),'gs':(204,198,184),
 }
 class Spr:
     def __init__(s,n=N): s.n=n; s.g=[[0]*n for _ in range(n)]
@@ -100,7 +100,7 @@ def child(mood='happy'):
 def adult(mood='happy'):
     s=Spr(); cx,cy,r=32,39,23
     sph=ell(cx,cy,r,r)
-    s.shape(rrect(3,41,11,50,3),'T',hi=('h',lambda x,y:x<6)); s.shape(rrect(5,34,9,41,2),'h')   # thumb up
+    s.shape(rrect(3,43,11,51,3),'T',hi=('h',lambda x,y:x<6))           # left hand, like the right one
     s.shape(rrect(53,43,61,51,3),'T',shade=('t',lambda x,y:x>58))
     s.shape(sph,'W',shade=('G',lambda x,y:(x-cx)*0.35+(y-cy)>r*0.5))
     low=lambda x,y: sph(x,y) and y>cy+7
@@ -113,17 +113,35 @@ def adult(mood='happy'):
     visor(s,32,36,31,mood)
     return s
 def judo(mood='happy'):
-    s=Spr()
-    gi=rrect(15,42,49,63,6)
-    s.shape(gi,'W',shade=('G',lambda x,y:x>43))
-    for t in range(12): s.put(32-t,43+t,'g'); s.put(32+t,43+t,'g')
-    s.fill(rrect(15,53,49,56,0),'k')
-    s.fill(rrect(27,56,31,63,0.5),'k'); s.fill(rrect(33,56,36,62,0.5),'k')
-    for x in (8,56): s.shape(ell(x,49,4.6,4.6),'s',shade=('t',lambda x,y:y>51))
-    s.shape(rrect(9,42,17,48,2),'W'); s.shape(rrect(47,42,55,48,2),'W')
-    head(s,32,29,17)
-    hat(s,32,3,15,24,22,0.8)
-    visor(s,32,30,26,mood)
+    # The explorer's own round body and mitts in a judo gi: off-white jacket with
+    # crossed lapels, black belt with a knot, a red headband (hachimaki).
+    s=Spr(); cx,cy,r=32,39,23
+    sph=ell(cx,cy,r,r)
+    s.shape(rrect(3,43,11,51,3),'T',hi=('h',lambda x,y:x<6))
+    s.shape(rrect(53,43,61,51,3),'T',shade=('t',lambda x,y:x>58))
+    s.shape(sph,'W',shade=('G',lambda x,y:(x-cx)*0.35+(y-cy)>r*0.5))
+    low=lambda x,y: sph(x,y) and y>cy+7
+    s.fill(low,'gi'); s.fill(lambda x,y: low(x,y) and (x-cx)*0.45+(y-cy)>17.5,'gs')
+    s.fill(lambda x,y: sph(x,y) and abs(y-(cy+7.5))<0.7,'K')            # collar seam
+    for t in range(6):                                                  # lapels, left over right
+        y=cy+8+t; xl=cx-10+t*1.8; xr=cx+9-t*1.7
+        s.put(xr,y,'g'); s.put(xr-1,y,'g'); s.put(xr-2,y,'gs')
+        s.put(xl,y,'g'); s.put(xl+1,y,'g'); s.put(xl+2,y,'gs'); s.put(xl+3,y,'gs')
+    s.fill(lambda x,y: sph(x,y) and cy+13.5<y<cy+16.6,'k')              # belt, knot, ends
+    s.fill(rrect(cx-3,cy+12.6,cx+3,cy+17.4,1),'k')
+    for i in range(6): s.put(cx-2-i*0.5,cy+17+i,'k'); s.put(cx-1-i*0.5,cy+17+i,'k')
+    for i in range(5): s.put(cx+1+i*0.6,cy+17+i,'k'); s.put(cx+2+i*0.6,cy+17+i,'k')
+    s.fill(lambda x,y: low(x,y) and y>cy+17 and abs(x-(cx+12))<0.6,'g')  # trouser fold
+    s.fill(lambda x,y: sph(x,y) and 19.5<y<23.5,'r')                    # headband
+    s.fill(lambda x,y: sph(x,y) and 20.5<y<21.5 and x<cx,'P')
+    def seg(x0,y0,x1,y1,w):
+        def f(x,y):
+            dx,dy=x1-x0,y1-y0; t=max(0,min(1,((x-x0)*dx+(y-y0)*dy)/(dx*dx+dy*dy)))
+            return (x-x0-t*dx)**2+(y-y0-t*dy)**2<=w*w
+        return f
+    s.shape(seg(48,22,58,19,1.3),'r'); s.shape(seg(48,22,57,27,1.3),'r')
+    s.fill(ell(48,22,1.8,1.8),'r')
+    visor(s,32,36,31,mood)
     return s
 def coffee(mood='happy'):
     s=Spr()

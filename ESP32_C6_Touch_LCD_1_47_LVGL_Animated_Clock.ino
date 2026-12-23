@@ -69,7 +69,7 @@
 
 // ─── Firmware version ─────────────────────────────────────────────────────
 // Bump this on every release. Shown on the battery screen.
-#define FW_VERSION      "v4.0.0"
+#define FW_VERSION      "v4.1.0"
 
 // ─── Runtime configuration ───────────────────────────────────────────────────
 // Loaded from /config.ini on the SD card at boot.
@@ -145,6 +145,16 @@ struct AppConfig {
   uint8_t show_date                  = 3;
   uint8_t show_battery               = 3;
   uint8_t show_mute                  = 3;
+  uint8_t show_steps                 = 3;       // [menu] show_steps: today's steps under the date
+  uint8_t show_waldo                 = 3;       // [menu] show_waldo: Waldo's need badge in the strip
+  uint32_t step_goal                 = 3000;    // [waldo] goal: daily step goal (ring, Waldo, complication)
+  int8_t  waldo_force_stage          = -1;      // [waldo] stage = auto|pod|baby|child|grownup (testing)
+  bool    waldo_tilt                 = true;    // [waldo] tilt: hold the device tilted 45° for 1 s and he walks out
+  bool    waldo_fast                 = false;   // [waldo] fast: test pace (steps / 10, a day = 10 min)
+  int     waldo_play_s               = 90;      // [waldo] play_seconds: a game from Waldo ends at the next round's end after this (0 = no limit)
+  int     waldo_games_hour           = 3;       // [waldo] games_per_hour: then "let's walk first" (0 = no limit)
+  bool    pocket_sleep               = true;    // [power] pocket_sleep: light sleep once the screen has been off a while
+  int     pocket_sleep_timeout       = 300;     // [power] pocket_sleep_timeout: seconds of dark screen before it
   uint8_t usb_persona                = USB_HID_SERIAL;  // [usb] mode (S3 only, see UsbPersona)
   // [shortcuts] — AMOLED only; parsed everywhere, written only there
   uint8_t sc_pwr2_dark               = SC_GLANCE;
@@ -2073,10 +2083,16 @@ static void load_config()
         Serial.printf("[CFG]   menu.sounds    = %s\n", cfg.menu_sounds?"true":"false");
       }
       else if (strcmp(key, "show_date") == 0 || strcmp(key, "show_battery") == 0 ||
-               strcmp(key, "show_mute") == 0) {
+               strcmp(key, "show_mute") == 0 || strcmp(key, "show_steps") == 0 ||
+               strcmp(key, "show_waldo") == 0) {
         const uint8_t m = strcmp(val, "both") == 0 ? 3 : strcmp(val, "analog") == 0 ? 2
                         : strcmp(val, "digital") == 0 ? 1 : 0;
-        (key[5] == 'd' ? cfg.show_date : key[5] == 'b' ? cfg.show_battery : cfg.show_mute) = m;
+        uint8_t &dst = strcmp(key, "show_date") == 0    ? cfg.show_date
+                     : strcmp(key, "show_battery") == 0 ? cfg.show_battery
+                     : strcmp(key, "show_mute") == 0    ? cfg.show_mute
+                     : strcmp(key, "show_steps") == 0   ? cfg.show_steps
+                     :                                    cfg.show_waldo;
+        dst = m;
         Serial.printf("[CFG]   menu.%s = %d\n", key, m);
       }
       else if (strcmp(key, "clock_face") == 0) {
@@ -2091,6 +2107,41 @@ static void load_config()
       if (strcmp(key, "volume") == 0) {
         cfg.audio_volume = max(0, min(100, atoi(val)));
         Serial.printf("[CFG]   audio.volume   = %d\n", cfg.audio_volume);
+      }
+    }
+    // ── [power] — pocket sleep (AMOLED) ────────────────────────────────────
+    else if (strcmp(section, "power") == 0) {
+      if (strcmp(key, "pocket_sleep") == 0) {
+        cfg.pocket_sleep = (strcmp(val, "true") == 0 || strcmp(val, "1") == 0);
+        Serial.printf("[CFG]   power.pocket_sleep = %s\n", cfg.pocket_sleep ? "true" : "false");
+      } else if (strcmp(key, "pocket_sleep_timeout") == 0) {
+        cfg.pocket_sleep_timeout = max(30, min(3600, atoi(val)));
+        Serial.printf("[CFG]   power.pocket_sleep_timeout = %d s\n", cfg.pocket_sleep_timeout);
+      }
+    }
+    // ── [waldo] — the step-powered pet (AMOLED) ─────────────────────────────
+    else if (strcmp(section, "waldo") == 0) {
+      if (strcmp(key, "goal") == 0) {
+        cfg.step_goal = (uint32_t)max(500L, min(50000L, atol(val)));
+        Serial.printf("[CFG]   waldo.goal     = %lu\n", (unsigned long)cfg.step_goal);
+      } else if (strcmp(key, "stage") == 0) {
+        cfg.waldo_force_stage = strcmp(val, "pod") == 0 ? 0 : strcmp(val, "baby") == 0 ? 1
+                              : strcmp(val, "child") == 0 ? 2 : strcmp(val, "grownup") == 0 ? 3 : -1;
+        Serial.printf("[CFG]   waldo.stage    = %s\n", val);
+      } else if (strcmp(key, "tilt") == 0) {
+        cfg.waldo_tilt = (strcmp(val, "true") == 0 || strcmp(val, "1") == 0);
+        Serial.printf("[CFG]   waldo.tilt     = %s\n", cfg.waldo_tilt ? "true" : "false");
+      } else if (strcmp(key, "play_seconds") == 0) {
+        const int v = atoi(val);
+        cfg.waldo_play_s = v <= 0 ? 0 : max(30, min(600, v));
+        Serial.printf("[CFG]   waldo.play_seconds = %d\n", cfg.waldo_play_s);
+      } else if (strcmp(key, "games_per_hour") == 0) {
+        cfg.waldo_games_hour = max(0, min(8, atoi(val)));
+        Serial.printf("[CFG]   waldo.games_per_hour = %d\n", cfg.waldo_games_hour);
+      } else if (strcmp(key, "fast") == 0) {
+        cfg.waldo_fast = (strcmp(val, "true") == 0 || strcmp(val, "1") == 0);
+        Serial.printf("[CFG]   waldo.fast     = %s%s\n", cfg.waldo_fast ? "true" : "false",
+                      cfg.waldo_fast ? "  (TEST PACE: steps / 10, a day = 10 minutes)" : "");
       }
     }
 #endif
@@ -2649,7 +2700,9 @@ static void save_config()
           strncmp(trimmed,"[snake]",       7)==0 ||
           strncmp(trimmed,"[fighterjet]", 12)==0 ||
           strncmp(trimmed,"[math]",        6)==0 ||
-          strncmp(trimmed,"[tonequest]",  11)==0) { inManaged=true;  continue; }
+          strncmp(trimmed,"[tonequest]",  11)==0 ||
+          (BOARD_HAS_PEDOMETER && strncmp(trimmed,"[waldo]",7)==0) ||
+          (BOARD_HAS_PEDOMETER && strncmp(trimmed,"[power]",7)==0)) { inManaged=true;  continue; }
       if (*trimmed == '[')                    { inManaged=false; }
       if (inManaged)                            continue;
 
@@ -2705,6 +2758,10 @@ static void save_config()
     fw.printf("show_date = %s\n",    M[cfg.show_date & 3]);
     fw.printf("show_battery = %s\n", M[cfg.show_battery & 3]);
     fw.printf("show_mute = %s\n",    M[cfg.show_mute & 3]);
+#if BOARD_HAS_PEDOMETER
+    fw.printf("show_steps = %s\n",   M[cfg.show_steps & 3]);
+    fw.printf("show_waldo = %s\n",   M[cfg.show_waldo & 3]);
+#endif
   }
 #endif
 
@@ -2714,6 +2771,21 @@ static void save_config()
 #if BOARD_HAS_VOLUME_CONTROL
   fw.print("\n[audio]\n");
   fw.printf("volume = %d\n", cfg.audio_volume);
+#if BOARD_HAS_PEDOMETER
+  {
+    static const char *const ST[4] = { "pod", "baby", "child", "grownup" };
+    fw.print("\n[waldo]\n");
+    fw.printf("goal = %lu\n", (unsigned long)cfg.step_goal);
+    fw.printf("stage = %s\n", cfg.waldo_force_stage < 0 ? "auto" : ST[cfg.waldo_force_stage & 3]);
+    fw.printf("tilt = %s\n", cfg.waldo_tilt ? "true" : "false");
+    fw.printf("fast = %s\n", cfg.waldo_fast ? "true" : "false");
+    fw.printf("play_seconds = %d\n", cfg.waldo_play_s);
+    fw.printf("games_per_hour = %d\n", cfg.waldo_games_hour);
+    fw.print("\n[power]\n");
+    fw.printf("pocket_sleep = %s\n", cfg.pocket_sleep ? "true" : "false");
+    fw.printf("pocket_sleep_timeout = %d\n", cfg.pocket_sleep_timeout);
+  }
+#endif
 #endif
 
 #if BOARD_HAS_QUICK_SETTINGS
@@ -5097,6 +5169,228 @@ static int battery_read_percent()
 }
 
 // ── Shutdown ──────────────────────────────────────────────────────────────────
+// ══════════════════════════════════════════════════════════════════════════════
+//  STEPS (AMOLED) — the QMI8658's hardware step counter, kept per day
+// ══════════════════════════════════════════════════════════════════════════════
+//  The chip counts on its own (board_amoled_drivers.h); the sketch adds the
+//  difference since its last look to today's and the lifetime totals, which
+//  live in NVS ("steps"). Saved every 5 minutes while counting, at midnight,
+//  before deep sleep and before a power-off. A count left on the chip from
+//  before a deep sleep is collected at boot, before imu.init() clears it.
+#if BOARD_HAS_PEDOMETER
+struct StepStore {
+  uint32_t day;         // YYYYMMDD the "today" figure belongs to (0 = clock unset)
+  uint32_t today;
+  uint32_t yesterday;
+  uint32_t life;        // all steps since the first boot with this feature
+  uint32_t chip_last;   // the chip's count when last read
+};
+static StepStore steps_s = {};
+static bool      steps_dirty    = false;
+static uint32_t  steps_saved_ms = 0;
+static bool      steps_live     = false;   // the chip counter is set up
+static bool      steps_loaded   = false;   // steps_s holds the saved figures (never save before)
+static bool      steps_nvs_lost = false;   // NVS had no step record at boot (waldo.ini may restore it)
+static long      steps_boot_chip = -1;     // the chip's count found at boot (-1: it was not running)
+static void      waldo_backup_save(bool force);   // waldo_pet.h: the waldo.ini backup
+static uint32_t  steps_last_ms  = 0;       // millis() of the last new step (walking right now?)
+
+static bool steps_clock_ok() { return time(nullptr) > 1735689600; }
+static uint32_t steps_day_key()
+{
+  const time_t t = time(nullptr); struct tm tm; localtime_r(&t, &tm);
+  return (uint32_t)(tm.tm_year + 1900) * 10000 + (tm.tm_mon + 1) * 100 + tm.tm_mday;
+}
+static void steps_save()
+{
+  if (!steps_loaded) return;
+  Preferences p;
+  if (p.begin("steps", false)) { p.putBytes("s", &steps_s, sizeof(steps_s)); p.end(); }
+  steps_dirty = false; steps_saved_ms = millis();
+}
+static void steps_load()
+{
+  Preferences p;
+  if (p.begin("steps", true)) {
+    if (p.getBytes("s", &steps_s, sizeof(steps_s)) != sizeof(steps_s)) { memset(&steps_s, 0, sizeof(steps_s)); steps_nvs_lost = true; }
+    p.end();
+  } else steps_nvs_lost = true;               // no "steps" namespace at all: NVS was blanked
+  steps_loaded = true;
+}
+// A new day: today's figure becomes yesterday's. Only with a real clock.
+static void steps_rollover()
+{
+  if (!steps_clock_ok()) return;
+  const uint32_t k = steps_day_key();
+  if (steps_s.day == k) return;
+  if (steps_s.day != 0) { steps_s.yesterday = steps_s.today; steps_s.today = 0; }
+  steps_s.day = k;
+  steps_dirty = true;
+  steps_save();
+}
+static void steps_add(uint32_t d)
+{
+  if (!d) return;
+  steps_s.today += d; steps_s.life += d; steps_dirty = true;
+}
+// ── Firmware step detector: a backup for the chip's pedometer ──────────────
+// Reads the accelerometer 25 times a second while the ESP32 runs (screen on
+// or off), finds the peaks of |a| above its running average, and counts a
+// step for each peak 0.28..2 s after the last one, once 4 have come in a row
+// (as the chip's "entry" count; a single bump or a quick shake does not
+// count). steps_poll() takes the larger of this and the chip's count for each
+// 2 s, so a step is never counted twice. Deep sleep is the chip's alone.
+static uint32_t soft_steps = 0;          // steps counted since boot
+static uint32_t soft_seen  = 0;          // ...already folded in by steps_poll()
+// Sideways tilt (share of gravity, -1..1, smoothed), from the same 25 Hz
+// readings: Waldo's tilt walk-out uses it instead of reading the IMU itself
+static float imu_side_f = 0;
+static void soft_step_tick(lv_timer_t *)
+{
+  if (!imuReady) return;
+  imu.update();
+  AccelData a; imu.getAccel(&a);
+  const float g = sqrtf(a.accelX * a.accelX + a.accelY * a.accelY + a.accelZ * a.accelZ);
+  {
+    AccelData r = a; BOARD_IMU_REMAP(r);
+    imu_side_f = imu_side_f * 0.75f + (g > 0.3f ? r.accelY / g : 0.0f) * 0.25f;   // ~0.15 s
+  }
+  static float avg = 1.0f;
+  static bool  above = false;
+  static uint32_t last_step = 0, pending = 0;
+  static int run = 0;
+  avg += (g - avg) * 0.05f;                // running average (~0.8 s)
+  const float d = g - avg;
+  const uint32_t now = millis();
+  if (!above) {
+    if (d > 0.10f) above = true;           // a peak starts (+100 mg over the average)
+  } else if (d < 0.02f) {                  // ...and ends: one candidate step
+    above = false;
+    const uint32_t dt = now - last_step;
+    if (dt >= 280) {
+      if (last_step && dt <= 2000) { run++; pending++; } else { run = 1; pending = 1; }
+      last_step = now;
+      if (run >= 4) { soft_steps += pending; pending = 0; }
+    }
+  }
+  if (last_step && now - last_step > 2000) { run = 0; pending = 0; }   // walking stopped
+}
+
+// Read the chip and fold the new steps in. The count only drops when the chip
+// was reset (deep-sleep boot, power loss): then all of it is new.
+static void steps_poll()
+{
+  if (!steps_live && imuReady) {            // chip setup failed: try again once a minute
+    static uint32_t retry_ms = 0;
+    if (millis() - retry_ms >= 60000UL) {
+      retry_ms = millis();
+      steps_live = BOARD_PEDO_SETUP();
+      steps_s.chip_last = 0;
+      Serial.printf("[STEPS] retry: counter %s\n", steps_live ? "running" : "still NOT available");
+    }
+  }
+  uint32_t dc = 0;                          // the chip's new steps (none while it is not running)
+  long c = -1;
+  if (steps_live) {
+    c = BOARD_PEDO_READ();
+    if (c >= 0) {
+      const uint32_t cu = (uint32_t)c;
+      dc = cu >= steps_s.chip_last ? cu - steps_s.chip_last : cu;
+      steps_s.chip_last = cu;
+    }
+  }
+  const uint32_t ds = soft_steps - soft_seen;    // the firmware detector, same 2 s
+  soft_seen = soft_steps;
+  const uint32_t d = max(dc, ds);                // both saw the same steps: take the larger
+  steps_rollover();
+  steps_add(d);
+  if (d) {
+    steps_last_ms = millis();
+    static uint32_t log_ms = 0;
+    if (millis() - log_ms > 30000UL) {      // a sign of life in the serial log, twice a minute at most
+      log_ms = millis();
+      Serial.printf("[STEPS] chip %ld, firmware %lu, today %lu\n", c, (unsigned long)soft_steps,
+                    (unsigned long)steps_s.today);
+    }
+  }
+  if (steps_dirty && millis() - steps_saved_ms > 300000UL) steps_save();
+  waldo_backup_save(false);                 // waldo.ini, at most hourly
+}
+uint32_t steps_today()     { return steps_s.today; }
+uint32_t steps_yesterday() { return steps_s.yesterday; }
+// Steps came in within the last `ms` (Waldo goes for a walk)
+bool steps_walking(uint32_t ms) { return steps_last_ms && millis() - steps_last_ms < ms; }
+uint32_t steps_lifetime()  { return steps_s.life; }
+// Before imu.init() (which soft-resets the chip): collect what it counted
+// while the ESP32 slept.
+static void steps_boot_collect()
+{
+  steps_load();
+  if (BOARD_PEDO_RUNNING()) {
+    const long c = BOARD_PEDO_READ();
+    steps_boot_chip = c;
+    if (c >= 0) {
+      const uint32_t cu = (uint32_t)c;
+      const uint32_t d = cu >= steps_s.chip_last ? cu - steps_s.chip_last : cu;
+      steps_add(d);
+      Serial.printf("[STEPS] %lu steps counted while asleep\n", (unsigned long)d);
+    }
+  }
+  steps_s.chip_last = 0;
+}
+static void steps_boot_start()
+{
+  // +-4 g through FastIMU (it rescales its readings; tilt needs ~1 g): the
+  // pedometer's thresholds are made for it, and FastIMU starts at +-16 g
+  imu.setAccelRange(4);
+  steps_live = BOARD_PEDO_SETUP();
+  steps_s.chip_last = 0;
+  steps_save();
+  Serial.printf("[STEPS] counter %s; today %lu, lifetime %lu\n", steps_live ? "running" : "NOT available",
+                (unsigned long)steps_s.today, (unsigned long)steps_s.life);
+}
+// For the first 5 minutes after boot: every 5 s, the chip's raw count and how
+// much the accelerometer moved (min..max of |a| in mg, sampled every 50 ms), to
+// tell "the chip is not counting" from "it does not see the movement".
+static void steps_diag_start()
+{
+  static uint32_t t0 = 0, last = 0;
+  static float lo = 99, hi = 0;
+  static int n = 0;
+  t0 = last = millis();
+  lv_timer_create([](lv_timer_t *t) {
+    if (!imuReady) return;
+    imu.update();
+    AccelData a; imu.getAccel(&a);
+    const float g = sqrtf(a.accelX * a.accelX + a.accelY * a.accelY + a.accelZ * a.accelZ);
+    lo = min(lo, g); hi = max(hi, g); n++;
+    if (millis() - last >= 5000) {
+      last = millis();
+      char chip[48]; amoled_pedo_diag(chip, sizeof(chip));
+      Serial.printf("[STEPS] diag: %s | firmware %lu | accel |a| %d..%d mg (%d reads) | today %lu\n",
+                    chip, (unsigned long)soft_steps, (int)(lo * 1000), (int)(hi * 1000), n, (unsigned long)steps_s.today);
+      lo = 99; hi = 0; n = 0;
+    }
+    if (millis() - t0 > 300000UL) { Serial.println("[STEPS] diag: done"); lv_timer_delete(t); }
+  }, 50, nullptr);
+}
+// Before deep sleep / power-off: take the latest count and save it.
+static void steps_flush()
+{
+  steps_poll();
+  steps_save();
+  waldo_backup_save(true);                  // waldo.ini too: the full.bin-proof copy
+}
+// "12,345"
+static void steps_fmt(char *buf, size_t n, uint32_t v)
+{
+  if (v >= 1000) snprintf(buf, n, "%lu,%03lu", (unsigned long)(v / 1000), (unsigned long)(v % 1000));
+  else           snprintf(buf, n, "%lu", (unsigned long)v);
+}
+#else
+static inline void steps_flush() {}
+#endif
+
 static void shutdown_cancel()
 {
   if (shutdown_timer) { lv_timer_delete(shutdown_timer); shutdown_timer = nullptr; }
@@ -5120,6 +5414,7 @@ static void shutdown_execute()
   // 30 s before alarm time so the boot sequence completes before it fires.
   // If no alarm is set, the device sleeps indefinitely until RESET is pressed.
   //
+  steps_flush();                 // the chip keeps counting; save what is folded in so far
   Serial.println("[PWR] Entering deep sleep.");
   Serial.println("[PWR] Press RESET button to wake the device.");
   if (cfg.alarm_enabled) {
@@ -5195,6 +5490,7 @@ static void poweroff_time_restore()
 static void poweroff_execute()
 {
   Serial.println("[PWR] Power off (PMIC) — press PWR to turn it back on.");
+  steps_flush();                 // the IMU loses power: its count would be lost
   log_last_seen();
   poweroff_time_save();
   Serial.flush();
@@ -8196,6 +8492,14 @@ static void app_anim_stop()
 // goes back to that menu instead of to the carousel.
 static bool apps_from_qs = false;
 static bool apps_from_sc = false;   // opened by a button shortcut: hold-to-exit goes home
+#if BOARD_HAS_PEDOMETER
+// Opened by Waldo (hold right: "play with me"): leaving the game goes back to
+// him, and a game played long enough counts towards his need to play.
+static bool     apps_from_waldo = false;
+static uint32_t apps_waldo_t0   = 0;
+static void waldo_game_closed(uint32_t ms_played);
+static void waldo_open();
+#endif
 #if BOARD_HAS_QUICK_SETTINGS
 static void qs_menu_open();
 static void apps_back_to_qs_async(void * /*unused*/)
@@ -8207,6 +8511,9 @@ static void apps_back_to_qs_async(void * /*unused*/)
 
 static void apps_close()
 {
+#if BOARD_HAS_PEDOMETER
+  if (apps_from_waldo) { apps_from_waldo = false; waldo_game_closed(millis() - apps_waldo_t0); }
+#endif
   apps_from_qs = false;
   apps_from_sc = false;
   app_anim_stop();
@@ -8253,10 +8560,39 @@ static void apps_longpress_cb(lv_event_t *e)
       return;
     }
 #endif
+#if BOARD_HAS_PEDOMETER
+    if (apps_from_waldo) {
+      lv_async_call([](void *) { apps_close(); waldo_open(); }, nullptr);
+      return;
+    }
+#endif
     apps_carousel_build();
   } else {
+#if BOARD_HAS_PEDOMETER
+    if (apps_from_waldo) {                       // from the mode picker: back to Waldo too
+      lv_async_call([](void *) { apps_close(); waldo_open(); }, nullptr);
+      return;
+    }
+#endif
     apps_close();
   }
+}
+
+// Leaving a game from its own pop-up (game over / paused, hold): the same way
+// back as a hold during play — to Waldo, Quick Settings or the shortcut it was
+// started from, else the games menu. The game is already stopped and
+// app_subphase is 0. Deferred where apps_close() deletes the pop-up whose
+// event this runs in.
+static void apps_game_exit()
+{
+#if BOARD_HAS_QUICK_SETTINGS
+  if (apps_from_qs) { lv_async_call(apps_back_to_qs_async, nullptr); return; }
+  if (apps_from_sc) { lv_async_call([](void *) { apps_close(); }, nullptr); return; }
+#endif
+#if BOARD_HAS_PEDOMETER
+  if (apps_from_waldo) { lv_async_call([](void *) { apps_close(); waldo_open(); }, nullptr); return; }
+#endif
+  apps_carousel_build();
 }
 
 static void apps_left_cb(lv_event_t *e)
@@ -9475,9 +9811,8 @@ static void tl_popup_longpress_cb(lv_event_t *e)
   lv_indev_wait_release(lv_indev_active());
   tl_running = false;
   tl_stop_timers();
-  // Return to apps carousel
   app_subphase = 0;
-  apps_carousel_build();
+  apps_game_exit();             // Waldo / Quick Settings / the games menu
 }
 
 // ── Pause: tapping the field, or the joystick button, during active play ─────
@@ -9551,10 +9886,10 @@ static void tl_pause_longpress_cb(lv_event_t *e)
   lv_indev_wait_release(lv_indev_active());
   tl_running   = false;
   tl_paused    = false;
-  tl_pause_pop = nullptr;   // apps_carousel_build() cleans apps_cont below
+  tl_pause_pop = nullptr;   // apps_carousel_build() / apps_close() clean apps_cont
   tl_stop_timers();
   app_subphase = 0;
-  apps_carousel_build();
+  apps_game_exit();             // Waldo / Quick Settings / the games menu
 }
 
 // ── Resume: tear down the pause popup and restart timers where they left off ──
@@ -10554,7 +10889,7 @@ static void lr_popup_longpress_cb(lv_event_t *e)
   lr_running = false;
   lr_stop_timers();
   app_subphase = 0;
-  apps_carousel_build();
+  apps_game_exit();             // Waldo / Quick Settings / the games menu
 }
 
 // ── Pause: tapping the field, or the joystick button, during active play ─────
@@ -10628,10 +10963,10 @@ static void lr_pause_longpress_cb(lv_event_t *e)
   lv_indev_wait_release(lv_indev_active());
   lr_running   = false;
   lr_paused    = false;
-  lr_pause_pop = nullptr;   // apps_carousel_build() cleans apps_cont below
+  lr_pause_pop = nullptr;   // apps_carousel_build() / apps_close() clean apps_cont
   lr_stop_timers();
   app_subphase = 0;
-  apps_carousel_build();
+  apps_game_exit();             // Waldo / Quick Settings / the games menu
 }
 
 // ── Resume: tear down the pause popup and restart timers where they left off ──
@@ -11216,7 +11551,7 @@ static void sn_popup_longpress_cb(lv_event_t *e)
   sn_running = false;
   sn_stop_timers();
   app_subphase = 0;
-  apps_carousel_build();
+  apps_game_exit();             // Waldo / Quick Settings / the games menu
 }
 
 // ── Pause: tapping the field, or the joystick button, during active play ─────
@@ -11290,10 +11625,10 @@ static void sn_pause_longpress_cb(lv_event_t *e)
   lv_indev_wait_release(lv_indev_active());
   sn_running   = false;
   sn_paused    = false;
-  sn_pause_pop = nullptr;   // apps_carousel_build() cleans apps_cont below
+  sn_pause_pop = nullptr;   // apps_carousel_build() / apps_close() clean apps_cont
   sn_stop_timers();
   app_subphase = 0;
-  apps_carousel_build();
+  apps_game_exit();             // Waldo / Quick Settings / the games menu
 }
 
 // ── Resume: tear down the pause popup and restart timers where they left off ──
@@ -12728,9 +13063,9 @@ static void tq_popup_longpress_cb(lv_event_t *e)
   if (lv_event_get_code(e) != LV_EVENT_LONG_PRESSED) return;
   if (lv_indev_get_gesture_dir(lv_indev_active()) != LV_DIR_NONE) return;  // a swipe, not a hold
   lv_indev_wait_release(lv_indev_active());
-  tq_stop();                       // apps_carousel_build() reaps the popup below
+  tq_stop();                       // apps_carousel_build() / apps_close() reap the popup
   app_subphase = 0;
-  apps_carousel_build();
+  apps_game_exit();                // Waldo / Quick Settings / the games menu
 }
 
 static void tq_show_popup()
@@ -14723,9 +15058,9 @@ static void mr_stop()
 static void mr_exit_to_carousel()
 {
   lv_indev_wait_release(lv_indev_active());
-  mr_stop();                        // apps_carousel_build() reaps the objects
+  mr_stop();                        // apps_carousel_build() / apps_close() reap the objects
   app_subphase = 0;
-  apps_carousel_build();
+  apps_game_exit();                 // Waldo / Quick Settings / the games menu
 }
 
 // ── Game-over popup ──────────────────────────────────────────────────────────
@@ -17967,37 +18302,105 @@ static void sc_feedback(int kind)
   lv_timer_set_repeat_count(tune_timer, -1);
 }
 
-// Mute toast: a small round badge at 12 o'clock with the speaker symbol
-// (red and crossed out = muted, white = sound on), shown for ~1.5 s on top of
-// whatever screen is open, then faded out. It lives on lv_layer_top(), so
-// screen changes do not disturb it; a second toggle replaces the first badge.
-static lv_obj_t *mute_toast_obj = nullptr;
-static void mute_toast(bool muted)
+// Status toast: a small round badge at 12 o'clock with one symbol (mute /
+// sound on, USB plugged in / unplugged), shown for ~1.5 s on top of whatever
+// screen is open, then faded out. It lives on lv_layer_top(), so screen
+// changes do not disturb it; a second toast replaces the first badge.
+// With the display off (AMOLED) the panel lights up for the badge alone, on
+// black, and goes dark again; a touch or a PWR click meanwhile keeps it on
+// (showing the screen that was open), and so does an alarm starting to ring.
+static lv_obj_t   *toast_obj      = nullptr;
+static lv_obj_t   *toast_cover    = nullptr;     // the black backdrop of a dark toast
+static lv_timer_t *toast_dark_tm  = nullptr;
+static uint32_t    toast_dark_t0  = 0;
+#define TOAST_DARK_MS 1700
+static void toast_dark_end(bool keep_on)
 {
-  if (mute_toast_obj) lv_obj_delete(mute_toast_obj);     // also drops its anims
-  lv_obj_t *b = lv_obj_create(lv_layer_top());
-  mute_toast_obj = b;
-  lv_obj_add_event_cb(b, [](lv_event_t *) { mute_toast_obj = nullptr; },
-                      LV_EVENT_DELETE, nullptr);
+  if (toast_dark_tm) { lv_timer_delete(toast_dark_tm); toast_dark_tm = nullptr; }
+  if (toast_cover) { lv_obj_delete(toast_cover); toast_cover = nullptr; }
+  BOARD_DARK_TOAST_SET(false);
+  if (!keep_on && !BOARD_DISPLAY_IS_OFF()) BOARD_DISPLAY_OFF();
+}
+static void toast_dark_cb(lv_timer_t *)
+{
+  const uint32_t el = millis() - toast_dark_t0;
+  if (BOARD_DISPLAY_IS_OFF())  { toast_dark_end(true); return; }     // turned off meanwhile
+  if (!BOARD_DARK_TOAST())     { toast_dark_end(true); return; }     // PWR click: stay on
+  if (alarm_cont || buzzer_active) { toast_dark_end(true); return; }  // something ringing: stay on
+  if (lv_display_get_inactive_time(nullptr) + 60 < el) { toast_dark_end(true); return; }    // touched: stay on
+  if (el >= TOAST_DARK_MS) toast_dark_end(false);                     // back to dark
+}
+static void status_toast(const char *sym, lv_color_t fg, lv_color_t bg, lv_color_t ring)
+{
+  const bool dark = BOARD_DISPLAY_IS_OFF() || toast_cover;
+  if (dark && !toast_cover) {
+    toast_cover = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(toast_cover);
+    lv_obj_set_size(toast_cover, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_style_bg_color(toast_cover, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(toast_cover, LV_OPA_COVER, 0);
+    lv_obj_set_clickable(toast_cover, false);
+  }
+  if (toast_obj) lv_obj_delete(toast_obj);                 // also drops its anims
+  lv_obj_t *b = lv_obj_create(lv_layer_top());             // created last: above the cover
+  toast_obj = b;
+  lv_obj_add_event_cb(b, [](lv_event_t *) { toast_obj = nullptr; }, LV_EVENT_DELETE, nullptr);
   lv_obj_set_clickable(b, false);           // never steals a touch
   lv_obj_set_scrollable(b, false);
   const int D = RUI(48, 84);
   lv_obj_set_size(b, D, D);
   lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
   lv_obj_set_style_pad_all(b, 0, 0);
-  lv_obj_set_style_bg_color(b, muted ? lv_color_make(60, 8, 8) : lv_color_make(20, 28, 56), 0);
+  lv_obj_set_style_bg_color(b, bg, 0);
   lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
   lv_obj_set_style_border_width(b, 2, 0);
-  lv_obj_set_style_border_color(b, muted ? lv_color_make(255, 70, 70)
-                                         : lv_color_make(120, 170, 255), 0);
+  lv_obj_set_style_border_color(b, ring, 0);
   lv_obj_align(b, LV_ALIGN_TOP_MID, 0, RUI(4, 18));
   lv_obj_t *ic = lv_label_create(b);
-  lv_label_set_text(ic, muted ? LV_SYMBOL_MUTE : LV_SYMBOL_VOLUME_MAX);
+  lv_label_set_text(ic, sym);
   lv_obj_set_style_text_font(ic, RUI(&lv_font_montserrat_24, &lv_font_montserrat_48), 0);
-  lv_obj_set_style_text_color(ic, muted ? lv_color_make(255, 70, 70) : lv_color_white(), 0);
+  lv_obj_set_style_text_color(ic, fg, 0);
   lv_obj_center(ic);
   lv_obj_fade_out(b, 300, 1300);
   lv_obj_delete_delayed(b, 1650);
+  if (dark) {
+    BOARD_DARK_TOAST_SET(true);
+    if (BOARD_DISPLAY_IS_OFF()) BOARD_DISPLAY_WAKE();       // draws the cover and the badge, then lights
+    toast_dark_t0 = millis();
+    lv_display_trigger_activity(nullptr);                   // touches count from now
+    if (toast_dark_tm) lv_timer_delete(toast_dark_tm);
+    toast_dark_tm = lv_timer_create(toast_dark_cb, 100, nullptr);
+  }
+}
+// Mute toast: the speaker symbol, red and crossed out = muted, white = sound on
+static void mute_toast(bool muted)
+{
+  status_toast(muted ? LV_SYMBOL_MUTE : LV_SYMBOL_VOLUME_MAX,
+               muted ? lv_color_make(255, 70, 70) : lv_color_white(),
+               muted ? lv_color_make(60, 8, 8) : lv_color_make(20, 28, 56),
+               muted ? lv_color_make(255, 70, 70) : lv_color_make(120, 170, 255));
+}
+// USB toast: a green bolt when the cable goes in, the battery (with its level)
+// when it comes out. Boards that can't sense the charger never show it.
+static void charge_toast(bool plugged)
+{
+  if (plugged) status_toast(LV_SYMBOL_CHARGE, lv_color_make(90, 220, 110),
+                            lv_color_make(10, 44, 18), lv_color_make(90, 220, 110));
+  else {
+    const int pct = battery_voltage_to_percent(BOARD_BATTERY_MV() / 1000.0f);
+    status_toast(battery_icon(pct), lv_color_white(), lv_color_make(20, 28, 56), lv_color_make(150, 150, 170));
+  }
+}
+// Every second: USB cable in or out -> the USB toast (the first look only remembers)
+static void charge_watch_cb(lv_timer_t *)
+{
+  static int prev = -1;
+  const int now = BOARD_CHARGE_STATE() != 0;
+  if (prev >= 0 && now != prev) {
+    Serial.printf("[USB] cable %s\n", now ? "plugged in" : "unplugged");
+    charge_toast(now);
+  }
+  prev = now;
 }
 
 // Glance: back to dark after `ms` unless the screen was touched meanwhile
@@ -18066,8 +18469,8 @@ static void sc_run(uint8_t act, bool dark)
     case SC_MUTE:                                  // apps / game / menu sounds; alarms still ring
       cfg.menu_sounds = !cfg.menu_sounds;
       save_config();
-      sc_feedback(cfg.menu_sounds ? 0 : 1);
-      mute_toast(!cfg.menu_sounds);
+      if (cfg.menu_sounds) sc_feedback(0);       // a tone only when sound comes back; muting is silent
+      mute_toast(!cfg.menu_sounds);              // the badge shows either way
       if (qs_vol_lbl) qs_volume_show(cfg.audio_volume);   // volume screen open: update it
       break;
     case SC_WIFI: {
@@ -18591,6 +18994,10 @@ static lv_obj_t *home_bottom    = nullptr;   // flex column: date, timer
 static lv_obj_t *home_batt_lbl  = nullptr;
 static lv_obj_t *home_mute_lbl  = nullptr;
 static lv_obj_t *home_date_lbl  = nullptr;
+static lv_obj_t *home_steps_lbl = nullptr;   // today's steps, under the date
+static lv_obj_t *home_waldo_ico = nullptr;   // Waldo's need badge, in the strip
+static int  waldo_need_now();                 // WALDO_NEED_*, 0 = content (Waldo section)
+static void waldo_need_badge(lv_obj_t *holder, int need, int size);
 
 static inline bool comp_on(uint8_t mask) { return mask & (home_face_shown ? 2 : 1); }
 
@@ -18639,8 +19046,35 @@ static void home_comp_refresh(bool force)
   }
   home_set_hidden(home_date_lbl, !d_on);
 
+#if BOARD_HAS_PEDOMETER
+  // Steps today, green once the goal is reached
+  {
+    static uint32_t last_steps = 0xFFFFFFFF; static uint32_t last_goal = 0;
+    const bool s_on = comp_on(cfg.show_steps);
+    if (s_on && (force || steps_today() != last_steps || cfg.step_goal != last_goal)) {
+      last_steps = steps_today(); last_goal = cfg.step_goal;
+      char a[16]; steps_fmt(a, sizeof(a), last_steps);
+      lv_label_set_text_fmt(home_steps_lbl, "%s steps", a);
+      lv_obj_set_style_text_color(home_steps_lbl, last_steps >= cfg.step_goal
+                                  ? lv_color_make(90, 220, 130) : lv_color_make(170, 210, 185), 0);
+    }
+    home_set_hidden(home_steps_lbl, !s_on);
+  }
+  // Waldo's need, as a small badge in the strip
+  {
+    static int last_need = -1;
+    const int need = comp_on(cfg.show_waldo) ? waldo_need_now() : 0;
+    if (need != last_need || force) {
+      last_need = need;
+      if (need) waldo_need_badge(home_waldo_ico, need, 40);
+    }
+    home_set_hidden(home_waldo_ico, need == 0);
+  }
+#endif
+
   // The strip's pill is not drawn when nothing in it is showing
-  const bool any = !lv_obj_is_hidden(home_batt_lbl)
+  const bool any = (home_waldo_ico && !lv_obj_is_hidden(home_waldo_ico))
+                || !lv_obj_is_hidden(home_batt_lbl)
                 || !lv_obj_is_hidden(home_mute_lbl)
                 || (home_bell_lbl && !lv_obj_is_hidden(home_bell_lbl));
   home_set_hidden(home_strip, !any);
@@ -18709,10 +19143,20 @@ static void home_face_create()
   }
   home_mute_lbl = home_comp_label(home_strip, lv_color_make(255, 70, 70));
   lv_label_set_text(home_mute_lbl, LV_SYMBOL_MUTE);
+#if BOARD_HAS_PEDOMETER
+  home_waldo_ico = lv_obj_create(home_strip);           // drawn by waldo_need_badge()
+  lv_obj_remove_style_all(home_waldo_ico);
+  lv_obj_set_size(home_waldo_ico, 40, 40);
+  lv_obj_set_hidden(home_waldo_ico, true);
+#endif
 
   home_bottom = home_flex(LV_FLEX_FLOW_COLUMN);
   lv_obj_set_style_pad_row(home_bottom, 8, 0);
   home_date_lbl = home_comp_label(home_bottom, lv_color_make(180, 200, 235));
+#if BOARD_HAS_PEDOMETER
+  home_steps_lbl = home_comp_label(home_bottom, lv_color_make(170, 210, 185));
+  lv_obj_set_style_text_font(home_steps_lbl, &lv_font_montserrat_16, 0);
+#endif
   if (home_timer_lbl) lv_obj_set_parent(home_timer_lbl, home_bottom);
 
   // z-order, back to front: analog dial, digits, complications, touch zones
@@ -18752,6 +19196,7 @@ static void home_face_apply(uint8_t face)
   }
   if (home_bottom) lv_obj_align(home_bottom, LV_ALIGN_TOP_MID, 0, DISP_V_RES / 2 + bot_gap);
   home_face_badge(home_date_lbl, analog);
+  home_face_badge(home_steps_lbl, analog);
   home_face_badge(home_timer_lbl, analog);
   home_comp_refresh(true);
   home_analog_last = time(nullptr);
@@ -18780,6 +19225,10 @@ static struct { const char *label; uint8_t *val; } const COMP_ROWS[] = {
   { LV_SYMBOL_BATTERY_FULL "  Battery %",  &cfg.show_battery },
   { "Date",                               &cfg.show_date    },
   { LV_SYMBOL_MUTE "  Mute icon",          &cfg.show_mute    },
+#if BOARD_HAS_PEDOMETER
+  { "Steps today",                         &cfg.show_steps   },
+  { "Waldo's needs",                       &cfg.show_waldo   },
+#endif
 };
 static const int COMP_COUNT = sizeof(COMP_ROWS) / sizeof(COMP_ROWS[0]);
 
@@ -18797,18 +19246,49 @@ static void comp_row_cb(lv_event_t *e)
   menu_tone_hi();
 }
 
+#if BOARD_HAS_PEDOMETER
+// Last row: the daily step goal (Waldo, the step ring, the complication)
+static const uint32_t STEP_GOALS[] = { 1500, 2000, 3000, 4000, 5000, 6000, 8000, 10000, 12000 };
+static void goal_row_text(char *b, size_t n) { steps_fmt(b, n, cfg.step_goal); }
+static void goal_row_cb(lv_event_t *e)
+{
+  if (touch_was_swipe()) return;
+  const int n = sizeof(STEP_GOALS) / sizeof(STEP_GOALS[0]);
+  int i = 0; while (i < n && STEP_GOALS[i] <= cfg.step_goal) i++;
+  cfg.step_goal = STEP_GOALS[i % n];
+  save_config();
+  char b[16]; goal_row_text(b, sizeof(b));
+  lv_obj_t *val = lv_obj_get_child(lv_event_get_current_target_obj(e), -1);
+  if (val) lv_label_set_text(val, b);
+  home_comp_refresh(true);
+  menu_tone_hi();
+}
+#endif
+
 static void qs_comp_open()
 {
   lv_obj_t *scr = qs_new_screen();
   qs_comp_on = true;
   const int W = 330, H = 76;
+#if BOARD_HAS_PEDOMETER
+  lv_obj_t *lst = sc_list(scr, COMP_COUNT + 1, H);
+#else
   lv_obj_t *lst = sc_list(scr, COMP_COUNT, H);
+#endif
   for (int i = 0; i < COMP_COUNT; i++)
     sc_row(lst, W, H, COMP_ROWS[i].label, COMP_VALS[*COMP_ROWS[i].val & 3], false, comp_row_cb, i);
+#if BOARD_HAS_PEDOMETER
+  { char b[16]; goal_row_text(b, sizeof(b));
+    sc_row(lst, W, H, "Daily step goal", b, false, goal_row_cb, 0); }
+#endif
   lv_obj_update_layout(lst);
   qs_list_fx(lst);
   qs_list_title(scr, LV_SYMBOL_LIST "  Complications");
 }
+
+#if BOARD_HAS_PEDOMETER
+#include "waldo_pet.h"        // Waldo, the step-powered pet (BOOT hold)
+#endif
 #endif  // BOARD_HAS_QUICK_SETTINGS
 
 // See the declaration above run_scheduled_animation(). Every full-screen UI in
@@ -18902,6 +19382,12 @@ static void home_screen_init(void)
   }
 
   // ── Background timers ─────────────────────────────────────────────────────
+#if BOARD_HAS_PEDOMETER
+  // Fold the chip's new steps in every 2 s (also while the display is off)
+  lv_timer_create([](lv_timer_t *) { steps_poll(); }, 2000, nullptr);
+  lv_timer_create(soft_step_tick, 40, nullptr);   // the firmware step detector (25 Hz)
+  steps_diag_start();          // 5 minutes of step-counter diagnostics in the serial log
+#endif
 #if BOARD_HAS_DISPLAY_BUTTON
   // PWR: short = display on/off (handled in the driver), long = power-off
   // popup. BOOT: short = home, long = quick settings (board_amoled_drivers.h).
@@ -18911,13 +19397,18 @@ static void home_screen_init(void)
     if (ev & BOARD_BTN_POWER_LONG) power_button_longpress();
     if (ev & BOARD_BTN_POWER_UP)   power_button_released();   // after: a release in the same read cancels
 #if BOARD_HAS_QUICK_SETTINGS
-    // BOOT click: home from anywhere; already on the home clock, it opens the
-    // Settings menu (as a hold does) instead of doing nothing
+    // BOOT click: home from anywhere; already on the home clock it opens Waldo
+    // (with the WaldoRF splash) on the AMOLED, the Settings menu elsewhere
+#if BOARD_HAS_PEDOMETER
+    if (ev & BOARD_BTN_HOME) { if (home_clock_visible()) waldo_splash_open(); else go_home(); }
+#else
     if (ev & BOARD_BTN_HOME) { if (home_clock_visible()) qs_menu_open_top(); else go_home(); }
+#endif
 #else
     if (ev & BOARD_BTN_HOME)       go_home();
 #endif
 #if BOARD_HAS_QUICK_SETTINGS
+    // BOOT hold: the Settings menu, from any screen (Waldo's included)
     if (ev & BOARD_BTN_SETTINGS) { go_home(); qs_menu_open_top(); }
     // Button shortcuts ([shortcuts] in config.ini, Settings -> Shortcuts)
     if (ev & BOARD_BTN_PWR_MULTI) {
@@ -18939,6 +19430,9 @@ static void home_screen_init(void)
   }, 20, nullptr);
 #endif
   battery_timer = lv_timer_create(battery_timer_callback, 1000, nullptr);
+#if BOARD_HAS_QUICK_SETTINGS
+  lv_timer_create(charge_watch_cb, 1000, nullptr);        // USB in / out: a toast, also on a dark display
+#endif
   wifi_timer    = lv_timer_create(wifi_poll_cb, 1000, nullptr);
   // apply_wifi_state() ran in setup() before this timer existed — pause it now
   // if the radio is in a steady state (AP / OFF) so it never ticks needlessly.
@@ -19048,6 +19542,9 @@ void setup()
   // cleanly disables tilt-to-brightness, tilt-to-call and gyro game controls.
 #if BOARD_HAS_IMU
   Serial.println("[4b] Initialising IMU...");
+#if BOARD_HAS_PEDOMETER
+  steps_boot_collect();        // before imu.init() resets the chip's step count
+#endif
   int imuErr = imu.init(imuCalib, IMU_ADDRESS);
   if (imuErr != 0) {
     Serial.printf("    IMU init failed (err=%d) — tilt control disabled\n", imuErr);
@@ -19055,6 +19552,9 @@ void setup()
   } else {
     Serial.println("    IMU ready.");
     imuReady = true;
+#if BOARD_HAS_PEDOMETER
+    steps_boot_start();
+#endif
   }
 #else
   Serial.println("[4b] No IMU on this board — tilt control disabled.");
@@ -19186,6 +19686,23 @@ void setup()
     seed_tonequest_config();    // append [tonequest] section if not yet present
     seed_fighterjet_config();   // append [fighterjet] section if not yet present
     seed_math_config();         // append [math] section if not yet present
+#if BOARD_HAS_PEDOMETER
+    waldo_backup_boot(steps_nvs_lost);   // restore Waldo / steps from waldo.ini if NVS lost them
+    {
+      // v4.1.0 test builds appended a new [waldo] block at every save (it was
+      // not a rewritten section). One save with it rewritten tidies them away.
+      int n = 0;
+      File f = STORAGE->open("/config.ini", FILE_READ);
+      if (f) {
+        while (f.available()) {
+          String l = f.readStringUntil('\n'); l.trim();
+          if (l == "[waldo]") n++;
+        }
+        f.close();
+      }
+      if (n > 1) { Serial.printf("[CFG] %d [waldo] sections: tidying config.ini\n", n); save_config(); }
+    }
+#endif
 #if BOARD_HAS_JOYSTICK
     seed_joystick_config();     // append [joystick] section if not yet present
 #endif
@@ -19385,9 +19902,133 @@ void setup()
 //  All logic (clock ticks, WiFi polling, brightness schedule, buzzer pattern,
 //  alarm) runs as LVGL timer callbacks. loop() never blocks.
 // ══════════════════════════════════════════════════════════════════════════════
+#if BOARD_HAS_PEDOMETER
+// ══════════════════════════════════════════════════════════════════════════════
+//  POCKET SLEEP (AMOLED) — light sleep with step counting
+// ══════════════════════════════════════════════════════════════════════════════
+//  The QMI8658's own pedometer does not count on this board, so steps come from
+//  the firmware detector (soft_step_tick), which needs the CPU. Pocket sleep
+//  keeps that going on very little power: once the display has been off for
+//  [power] pocket_sleep_timeout seconds (default 300) and nothing is going on,
+//  WiFi goes down, the gyroscope off, and the CPU light-sleeps (RAM and the
+//  whole UI kept; waking takes ~1 ms) between reads every 40 ms — 25 a second,
+//  what the detector expects. Each wake also checks the PMIC's latched PWR
+//  flags (its IRQ line is not wired to a GPIO), so a press is seen within
+//  ~80 ms and still handled by the normal button code; BOOT wakes it directly.
+//  It stays out of the way of: USB power (serial, charging), a running timer,
+//  stopwatch, metronome, alarm beeps, tunes, any app / editor / menu (Waldo's
+//  screen is fine), and an alarm due within 2 minutes.
+static uint32_t pocket_dark_since = 0;     // millis() the display went dark (0 = lit)
+static bool pocket_alarm_soon()
+{
+  if (!cfg.alarm_enabled) return false;
+  const time_t now = time(nullptr); struct tm t; localtime_r(&now, &t);
+  int d = (cfg.alarm_hour * 3600 + cfg.alarm_minute * 60) - (t.tm_hour * 3600 + t.tm_min * 60 + t.tm_sec);
+  if (d < 0) d += 86400;
+  return d < 120;
+}
+static bool pocket_busy()
+{
+  if (BOARD_CHARGE_STATE() != 0) return true;                 // on USB
+  if (timer_running || buzzer_active || metro_running || sw_running) return true;
+  if (tune_timer || shutdown_timer || alarm_ntp_pending) return true;
+  if (overlay_cont || modal_cont || apps_cont || math_cont) return true;
+#if BOARD_HAS_USB_HID
+  if (usb_modal_cont || macro_play_pending) return true;
+#endif
+#if BOARD_HAS_QUICK_SETTINGS
+  if (qs_cont && !waldo_is_open()) return true;              // menus, dials, tuner, flashlight...
+#endif
+  return pocket_alarm_soon();
+}
+// Woken from pocket sleep by something that doesn't turn the display on (a
+// USB cable, a BOOT shortcut with its badge): WiFi stays down until the display
+// really comes on, and pocket sleep resumes after 15 s instead of the full timeout.
+static bool pocket_radio_parked = false;
+static bool pocket_fast         = false;
+static void pocket_sleep_run()
+{
+  const uint32_t t0 = millis();
+  const uint32_t steps0 = steps_today();
+  steps_poll();
+  Serial.printf("[POCKET] light sleep after %d s dark (steps today %lu)\n",
+                cfg.pocket_sleep_timeout, (unsigned long)steps0);
+  Serial.flush();
+  const bool radio = cfg.wifi_mode != WCFG_OFF;
+  if (radio) { ntp_stop_client(); wifi_radio_down(); }
+  amoled_imu_accel_only(true);
+  amoled_pocket_power(true);                                  // audio clock and touch scanning off
+  const uint32_t mhz = getCpuFrequencyMhz();
+  setCpuFrequencyMhz(80);                                     // 80 MHz is plenty for a 25 Hz detector
+  int64_t awake_us = 0;
+  const int64_t t_us0 = esp_timer_get_time();
+  gpio_wakeup_enable((gpio_num_t)BOARD_EXT0_WAKEUP_PIN, GPIO_INTR_LOW_LEVEL);   // BOOT
+  esp_sleep_enable_gpio_wakeup();
+  const char *why = "?";
+  for (uint32_t n = 1; ; n++) {
+    esp_sleep_enable_timer_wakeup(40000);
+    const int64_t a = esp_timer_get_time();
+    esp_light_sleep_start();
+    const int64_t b = esp_timer_get_time();
+    (void)a;
+    soft_step_tick(nullptr);                                  // the step detector, 25 Hz
+    if (digitalRead(BOARD_EXT0_WAKEUP_PIN) == LOW) { why = "BOOT"; break; }
+    if ((n & 1) == 0 && amoled_pwr_pending())      { why = "PWR";  break; }
+    if (n % 50 == 0) {                                        // every 2 s
+      steps_poll();                                           // fold the steps in (and save now and then)
+      if (!BOARD_DISPLAY_IS_OFF()) { why = "display"; break; }
+      if (BOARD_CHARGE_STATE() != 0) { why = "USB"; break; }
+      if (pocket_alarm_soon())       { why = "alarm"; break; }
+    }
+    if (n % 10 == 0) vTaskDelay(1);                           // let the idle tasks run (watchdog)
+    awake_us += esp_timer_get_time() - b;                     // the time spent awake this round
+  }
+  const float temp_c = temperatureRead();                     // before the CPU speeds up again
+  const int64_t total_us = esp_timer_get_time() - t_us0;
+  setCpuFrequencyMhz(mhz);
+  amoled_pocket_power(false);
+  gpio_wakeup_disable((gpio_num_t)BOARD_EXT0_WAKEUP_PIN);
+  esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_GPIO);
+  esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
+  amoled_imu_accel_only(false);
+  steps_poll();
+  const bool still_dark = BOARD_DISPLAY_IS_OFF() && strcmp(why, "alarm") != 0;
+  if (radio) {
+    if (still_dark) pocket_radio_parked = true;               // stays down until the display comes on
+    else apply_wifi_state();                                  // reconnects and re-syncs the clock
+  }
+  pocket_fast = still_dark;
+  Serial.printf("[POCKET] awake (%s) after %lu s, +%lu steps; CPU awake %.1f%% of the time, %.1f C on waking\n", why,
+                (unsigned long)((millis() - t0) / 1000), (unsigned long)(steps_today() - steps0),
+                total_us > 0 ? 100.0 * (double)awake_us / (double)total_us : 0.0, temp_c);
+  pocket_dark_since = millis();                               // dark again from now: a fresh timeout
+}
+static void pocket_sleep_check()
+{
+  if (!BOARD_DISPLAY_IS_OFF() && !BOARD_DARK_TOAST()) {        // the display is really on
+    pocket_dark_since = 0; pocket_fast = false;
+    if (pocket_radio_parked) { pocket_radio_parked = false; apply_wifi_state(); }
+    return;
+  }
+  if (!BOARD_DISPLAY_IS_OFF()) return;                        // lit only for a badge: still "dark"
+  if (!pocket_dark_since) { pocket_dark_since = millis(); return; }
+  if (!cfg.pocket_sleep) return;
+  const uint32_t timeout_s = pocket_fast ? 15 : (uint32_t)cfg.pocket_sleep_timeout;
+  if (millis() - pocket_dark_since < timeout_s * 1000UL) return;
+  static uint32_t checked = 0;                                // busy (e.g. charging all night):
+  if (millis() - checked < 2000) return;                      // look again every 2 s, not every loop
+  checked = millis();
+  if (pocket_busy()) return;
+  pocket_sleep_run();
+}
+#endif
+
 void loop()
 {
   lv_timer_handler();  // drive LVGL: renders, animations, timers
+#if BOARD_HAS_PEDOMETER
+  pocket_sleep_check();
+#endif
 
 #if BOARD_HAS_USB_HID
   // macroPad playback blocks for the length of the script and pumps LVGL

@@ -2123,20 +2123,20 @@ static void waldo_open()
   // time + steps on a dark pill
   lv_obj_t *pill = lv_obj_create(scr);
   lv_obj_remove_style_all(pill);
-  lv_obj_set_size(pill, 220, 74);
-  lv_obj_align(pill, LV_ALIGN_TOP_MID, 0, 32);
+  lv_obj_set_size(pill, 200, 68);
+  lv_obj_align(pill, LV_ALIGN_TOP_MID, 0, 44);      // lower and narrower: clears the step ring's top corners
   lv_obj_set_style_bg_color(pill, lv_color_black(), 0);
-  lv_obj_set_style_bg_opa(pill, LV_OPA_COVER, 0);
-  lv_obj_set_style_radius(pill, 24, 0);
+  lv_obj_set_style_bg_opa(pill, LV_OPA_60, 0);      // same transparency as the feed / play hints
+  lv_obj_set_style_radius(pill, 20, 0);
   lv_obj_set_clickable(pill, false);
   wl_time = lv_label_create(pill);
   lv_obj_set_style_text_font(wl_time, &montserrat_32_ascii, 0);
   lv_obj_set_style_text_color(wl_time, lv_color_make(240, 240, 245), 0);
-  lv_obj_align(wl_time, LV_ALIGN_TOP_MID, 0, 4);
+  lv_obj_align(wl_time, LV_ALIGN_TOP_MID, 0, 2);
   wl_steps = lv_label_create(pill);
   lv_obj_set_style_text_font(wl_steps, &lv_font_montserrat_16, 0);
   lv_obj_set_style_text_color(wl_steps, lv_color_make(150, 210, 170), 0);
-  lv_obj_align(wl_steps, LV_ALIGN_BOTTOM_MID, 0, -6);
+  lv_obj_align(wl_steps, LV_ALIGN_BOTTOM_MID, 0, -4);
 
   // speech bubble, upper right, with a stepped pixel tail towards the visor
   wl_bubble = lv_obj_create(scr);
